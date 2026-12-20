@@ -254,6 +254,7 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
     var carpetas by remember { mutableStateOf<List<CarpetaLocal>?>(null) }
     var recarga by remember { mutableIntStateOf(0) }
     var moviendo by remember { mutableStateOf<Medio?>(null) }
+    val alcance = rememberCoroutineScope() // con la pantalla, no con el diálogo: cerrarlo no debe cancelar el refresco
     val pedirViejo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permiso = it }
     LifecycleResumeEffect(Unit) { permiso = Local.tienePermiso(ctx); onPauseOrDispose { } }
     LaunchedEffect(permiso, marca, recarga) {
@@ -303,7 +304,7 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
             items(medios, key = { it.ruta }) { m ->
                 FilaArchivo(
                     m.nombre, legible(m.tamano), m.uri, m.video, m.duracion, formatosSubtitulos(m.nombre, nombres), cuadricula, marca,
-                    onLongClick = { moviendo = m },
+                    version = "${m.tamano}-${m.modificado}", onLongClick = { moviendo = m },
                 ) { abrir(ctx, m.uri, uris) }
             }
         }
@@ -311,7 +312,6 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
 
     moviendo?.let { m ->
         val raiz = remember { android.os.Environment.getExternalStorageDirectory() }
-        val alcance = rememberCoroutineScope()
         DialogoMover(
             nombre = m.nombre,
             inicio = java.io.File(m.ruta).parentFile!!.relativeTo(raiz).path.replace('\\', '/'),
@@ -338,7 +338,7 @@ private fun contar(medios: List<Medio>): String {
     return listOfNotNull(
         v.takeIf { it > 0 }?.let { "$it video${if (it == 1) "" else "s"}" },
         a.takeIf { it > 0 }?.let { "$it audio${if (it == 1) "" else "s"}" },
-        i.takeIf { it > 0 }?.let { "$it imagen${if (it == 1) "" else "es"}" },
+        i.takeIf { it > 0 }?.let { if (it == 1) "1 imagen" else "$it imágenes" },
     ).joinToString(" · ")
 }
 
@@ -394,6 +394,7 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
     var error by remember { mutableStateOf<String?>(null) }
     var intento by remember { mutableIntStateOf(0) }
     var moviendo by remember { mutableStateOf<Entrada?>(null) }
+    val alcance = rememberCoroutineScope() // con la pantalla, no con el diálogo: cerrarlo no debe cancelar el refresco
 
     LaunchedEffect(u, intento) {
         entradas = null; error = null
@@ -413,7 +414,9 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
     val lista = entradas?.let { todas ->
         val (dirs, archivos) = todas.partition { it.carpeta }
         dirs.ordenadoPor(orden, { it.nombre }, { it.modificado }, { 0L }, { 0L }) +
-            archivos.ordenadoPor(orden, { it.nombre }, { it.modificado }, { it.tamano }, { Miniaturas.duracion(ctx, u.uri(it.nombre).toString()) })
+            archivos.ordenadoPor(orden, { it.nombre }, { it.modificado }, { it.tamano }, {
+                Miniaturas.duracion(ctx, claveMiniatura(u.uri(it.nombre), "${it.tamano}-${it.modificado}"))
+            })
     }
     val uris = lista.orEmpty().filter { !it.carpeta }.map { u.uri(it.nombre) }
     when {
@@ -433,7 +436,7 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
                     val uri = u.uri(e.nombre)
                     FilaArchivo(
                         e.nombre, legible(e.tamano), uri, esVideo(e.nombre), 0, formatosSubtitulos(e.nombre, nombres), cuadricula, marca,
-                        onLongClick = { moviendo = e },
+                        version = "${e.tamano}-${e.modificado}", onLongClick = { moviendo = e },
                     ) { abrir(ctx, uri, uris) }
                 }
             }
@@ -441,7 +444,6 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
     }
 
     moviendo?.let { e ->
-        val alcance = rememberCoroutineScope()
         val host = u.servidor.host
         DialogoMover(
             nombre = e.nombre,
@@ -502,18 +504,18 @@ private fun FilaCarpeta(nombre: String, detalle: String?, cuadricula: Boolean, o
 @Composable
 private fun FilaArchivo(
     nombre: String, detalle: String, uri: Uri, video: Boolean, duracion: Long, subs: List<String>, cuadricula: Boolean, marca: Int,
-    onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
+    version: String = "", onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
     val toque = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
     if (cuadricula) {
         Column(Modifier.clip(RoundedCornerShape(10.dp)).then(toque)) {
-            Portada(uri, video, Modifier.fillMaxWidth().aspectRatio(16f / 9), duracion, marca, subs)
+            Portada(uri, video, Modifier.fillMaxWidth().aspectRatio(16f / 9), duracion, marca, subs, version)
             Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
             Text(detalle, fontSize = 12.sp, color = TextoSec)
         }
     } else {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).then(toque).padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Portada(uri, video, Modifier.width(132.dp).aspectRatio(16f / 9), duracion, marca, subs)
+            Portada(uri, video, Modifier.width(132.dp).aspectRatio(16f / 9), duracion, marca, subs, version)
             Column(Modifier.padding(start = 14.dp)) {
                 Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
                 Text(detalle, fontSize = 13.sp, color = TextoSec)
@@ -524,13 +526,13 @@ private fun FilaArchivo(
 
 /** Miniatura con la duración abajo a la derecha y una barrita de lo ya visto. */
 @Composable
-private fun Portada(uri: Uri, video: Boolean, modifier: Modifier, duracionConocida: Long, marca: Int, subs: List<String> = emptyList()) {
+private fun Portada(uri: Uri, video: Boolean, modifier: Modifier, duracionConocida: Long, marca: Int, subs: List<String> = emptyList(), version: String = "") {
     val ctx = LocalContext.current
-    val clave = uri.toString()
+    val clave = claveMiniatura(uri, version)
     var imagen by remember(clave) { mutableStateOf(Miniaturas.enMemoria(clave)) }
     var duracion by remember(clave) { mutableLongStateOf(duracionConocida.takeIf { it > 0 } ?: Miniaturas.duracion(ctx, clave)) }
     LaunchedEffect(clave) {
-        if (imagen == null) imagen = Miniaturas.obtener(ctx, uri)
+        if (imagen == null) imagen = Miniaturas.obtener(ctx, uri, clave)
         if (duracion == 0L) duracion = Miniaturas.duracion(ctx, clave)
     }
     val progreso = remember(clave, duracion, marca) { Historial.progreso(ctx, uri, duracion) }
@@ -652,3 +654,6 @@ private fun FilaDestino(icono: ImageVector, texto: String, onClick: () -> Unit) 
         Text(texto, Modifier.padding(start = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
+
+/** La miniatura y la duración guardadas valen mientras el archivo no cambie: la clave lleva tamaño y fecha. */
+private fun claveMiniatura(uri: Uri, version: String) = if (version.isEmpty()) uri.toString() else "$uri#$version"
