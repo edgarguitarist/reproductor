@@ -12,8 +12,8 @@ android {
         applicationId = "com.edgarguitarist.reproductor"
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.2.0"
     }
 
     // Misma llave de release que Lince y Clima si está configurada; si no, la debug.

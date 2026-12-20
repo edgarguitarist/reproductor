@@ -61,7 +61,7 @@ fun agrupar(medios: List<Medio>): List<CarpetaLocal> =
         .map { (ruta, lista) -> CarpetaLocal(ruta, ruta.substringAfterLast('/'), lista.sortedBy { it.nombre.lowercase() }) }
         .sortedWith(compareBy({ it.medios.none(Medio::video) }, { it.nombre.lowercase() }))
 
-/** Los .srt junto a un video, sea de red (smb) o del teléfono (file). Otras URIs no tienen carpeta que mirar. */
+/** Los subtítulos junto a un video, sea de red (smb) o del teléfono (file). Otras URIs no tienen carpeta que mirar. */
 fun subtitulosJunto(ctx: Context, uri: Uri): List<Pair<Uri, SubtituloHermano>> = when (uri.scheme) {
     "smb" -> Smb.subtitulos(ctx, uri)
     "file" -> {

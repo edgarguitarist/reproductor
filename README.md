@@ -5,17 +5,21 @@ Reproductor de audio y video para Android, al estilo MX Player, con lo que a MX 
 
 ## Qué hace
 
+- **Dos pestañas, como Cx y MX**: *Local* (las carpetas del teléfono con videos o audios, con cantidad y tamaño) y
+  *Red* (los equipos guardados). Vista en lista o en cuadrícula, con miniaturas, duración y una barrita de lo visto.
+  Arriba, "Seguir viendo" con lo último que se abrió (mantener pulsado para quitarlo).
 - **Equipos de red (SMB2/3)**: Windows, NAS, Samba. Se guarda la IP o el nombre (admite `host:puerto`) y
   usuario/contraseña (`DOMINIO\usuario` también; vacío = invitado). Al abrirlo lista sus carpetas compartidas (con
-  [dcerpc](https://github.com/rapid7/smbj-rpc)); también se puede guardar una carpeta concreta. Mantener pulsado para
-  editar o borrar.
-- **Subtítulos automáticos**: al abrir `Peli.mkv` se cargan `Peli.srt`, `Peli.es.srt`, `Peli.en.forced.srt`…
-  Se muestra el del idioma del teléfono (o el que no tiene etiqueta); el botón CC cambia entre ellos.
-  Los `.srt` en Windows-1252 (lo normal en español) se convierten a UTF-8 para que salgan bien la ñ y las tildes.
-- **Retoma donde quedó** cada archivo (salvo que faltaran menos de 10 s).
-- También abre archivos del teléfono, URLs http(s) y sirve de "Abrir con" para video y audio.
-- **Se actualiza sola**: al abrir, si hay un release nuevo pregunta, baja el APK y abre el instalador (el mismo
-  esquema que Clima y Lince).
+  [dcerpc](https://github.com/rapid7/smbj-rpc)). Las miniaturas de red se sacan leyendo el video por SMB y quedan en
+  caché.
+- **Subtítulos automáticos**: al abrir `Peli.mkv` se cargan `Peli.srt`, `Peli.es.ass`, `Peli.en.vtt`… (SRT, ASS/SSA
+  y VTT), en red y en el teléfono. La lista marca con "SRT", "ASS"… los videos que tienen. Se muestra el del idioma
+  del teléfono; el botón CC cambia entre ellos. Los que vienen en Windows-1252 se pasan a UTF-8 (ñ y tildes bien).
+- **Reproductor**: se pone en horizontal (o vertical si el video lo es), barra superior con título, aspecto, rotar y
+  bloqueo. Gestos: deslizar a la derecha = volumen, a la izquierda = brillo, horizontal = avanzar/retroceder, doble
+  toque a los lados = ±10 s, pellizcar = ajustar/llenar.
+- **Retoma donde quedó** cada archivo y **se actualiza sola** desde los releases de este repo.
+- También abre archivos sueltos, URLs http(s) y sirve de "Abrir con" para video y audio.
 
 ## Descargar
 
@@ -55,7 +59,6 @@ docker run -d --rm --name reproductor-smb -p 4445:445 -e USER=edgar -e PASS=prue
 
 ## Pendiente (no hecho todavía)
 
-- Gestos tipo MX: deslizar para brillo, volumen y avance; bloqueo de pantalla.
 - Descubrir equipos en la red (hoy hay que escribir la IP).
-- Subtítulos `.ass`/`.vtt` junto al video, y elegir un `.srt` a mano.
+- Elegir un subtítulo a mano, y marcar los subtítulos que vienen dentro del MKV.
 - Reproducción en segundo plano para audio.

@@ -329,16 +329,20 @@ class PlayerActivity : ComponentActivity() {
         actual = uri
         titulo.text = (uri.lastPathSegment ?: "").substringAfterLast('/').let { n -> if (n.lastIndexOf('.') > 0) n.substringBeforeLast('.') else n }
         lifecycleScope.launch {
-            val subs = if (uri.scheme == "smb") withContext(Dispatchers.IO) {
-                runCatching { Smb.subtitulos(applicationContext, uri) }.getOrDefault(emptyList())
-            } else emptyList()
+            val subs = withContext(Dispatchers.IO) {
+                runCatching { subtitulosJunto(applicationContext, uri) }.getOrDefault(emptyList())
+            }
             // Se muestra de entrada el del idioma del teléfono; si no hay, el primero (el que no tiene etiqueta).
             val idioma = java.util.Locale.getDefault()
             val elegido = subs.indexOfFirst { idiomaDe(it.second.etiqueta) in setOf(idioma.language, idioma.isO3Language) }.coerceAtLeast(0)
             val item = MediaItem.Builder().setUri(uri)
                 .setSubtitleConfigurations(subs.mapIndexed { i, (u, s) ->
                     MediaItem.SubtitleConfiguration.Builder(u)
-                        .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+                        .setMimeType(when (s.formato) {
+                            "ass", "ssa" -> MimeTypes.TEXT_SSA
+                            "vtt" -> MimeTypes.TEXT_VTT
+                            else -> MimeTypes.APPLICATION_SUBRIP
+                        })
                         .setLabel(s.etiqueta ?: "Subtítulo")
                         .setLanguage(idiomaDe(s.etiqueta))
                         .setSelectionFlags(if (i == elegido) C.SELECTION_FLAG_DEFAULT else 0)

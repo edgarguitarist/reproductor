@@ -20,7 +20,7 @@ import java.io.IOException
 class SmbDataSource(private val ctx: Context) : BaseDataSource(true) {
     private var uri: Uri? = null
     private var archivo: File? = null
-    private var memoria: ByteArray? = null // .srt ya convertido a UTF-8
+    private var memoria: ByteArray? = null // subtítulo ya convertido a UTF-8
     private var abierto = false
     private var pos = 0L
     private var restantes = 0L
@@ -35,7 +35,7 @@ class SmbDataSource(private val ctx: Context) : BaseDataSource(true) {
             val (share, ruta) = Smb.ubicar(ctx, dataSpec.uri)
             val f = Smb.abrirArchivo(share, ruta).also { archivo = it }
             var total = f.fileInformation.standardInformation.endOfFile
-            if (ruta.endsWith(".srt", true)) {
+            if (esSubtitulo(ruta)) {
                 val crudo = ByteArray(total.toInt())
                 var leido = 0
                 while (leido < crudo.size) {
@@ -117,8 +117,8 @@ class Fuente(ctx: Context) : DataSource {
         val uri = dataSpec.uri
         val fuente = when {
             uri.scheme == "smb" -> smb
-            // Un .srt del teléfono: se lee entero y se pasa a UTF-8, igual que los de red.
-            uri.scheme == "file" && uri.path.orEmpty().endsWith(".srt", true) ->
+            // Un subtítulo del teléfono: se lee entero y se pasa a UTF-8, igual que los de red.
+            uri.scheme == "file" && esSubtitulo(uri.path.orEmpty()) ->
                 ByteArrayDataSource(aUtf8(java.io.File(uri.path!!).readBytes()))
             else -> resto
         }

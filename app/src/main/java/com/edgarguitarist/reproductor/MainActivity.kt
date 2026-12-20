@@ -222,7 +222,7 @@ private fun PantallaLocal(carpeta: CarpetaLocal?, cuadricula: Boolean, marca: In
         Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(Icons.Filled.FolderOpen, null, Modifier.size(72.dp), tint = Naranja)
             Spacer(Modifier.height(16.dp))
-            Text("Para ver los videos del teléfono y cargar sus subtítulos .srt, la app necesita acceso a los archivos.", color = TextoSec)
+            Text("Para ver los videos del teléfono y cargar sus subtítulos, la app necesita acceso a los archivos.", color = TextoSec)
             Spacer(Modifier.height(20.dp))
             Button(onClick = {
                 val i = Local.intentPermiso(ctx)
@@ -247,9 +247,12 @@ private fun PantallaLocal(carpeta: CarpetaLocal?, cuadricula: Boolean, marca: In
             }
         }
     } else {
+        val nombres by produceState(emptyList<String>(), carpeta.ruta) {
+            value = withContext(Dispatchers.IO) { java.io.File(carpeta.ruta).list()?.toList().orEmpty() }
+        }
         Rejilla(cuadricula) {
             items(carpeta.medios, key = { it.ruta }) { m ->
-                FilaArchivo(m.nombre, legible(m.tamano), m.uri, m.video, m.duracion, cuadricula, marca) { reproducir(ctx, m.uri) }
+                FilaArchivo(m.nombre, legible(m.tamano), m.uri, m.video, m.duracion, formatosSubtitulos(m.nombre, nombres), cuadricula, marca) { reproducir(ctx, m.uri) }
             }
         }
     }
@@ -303,16 +306,19 @@ private fun Equipo(icono: ImageVector, fondo: Color, tinte: Color, nombre: Strin
 private fun Navegador(u: UbicacionRed, cuadricula: Boolean, marca: Int, onIr: (UbicacionRed?) -> Unit) {
     val ctx = LocalContext.current
     var entradas by remember { mutableStateOf<List<Entrada>?>(null) }
+    var nombres by remember { mutableStateOf(emptyList<String>()) } // todo el directorio, para ver qué subtítulos hay
     var error by remember { mutableStateOf<String?>(null) }
     var intento by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(u, intento) {
         entradas = null; error = null
         try {
-            entradas = withContext(Dispatchers.IO) {
+            val todas = withContext(Dispatchers.IO) {
                 if (u.share.isEmpty()) Smb.compartidas(ctx, u.servidor.host).map { Entrada(it, true, 0) }
-                else Smb.listar(ctx, u.servidor.host, u.share, u.ruta).filter { it.carpeta || esMedia(it.nombre) }
+                else Smb.listar(ctx, u.servidor.host, u.share, u.ruta)
             }
+            nombres = todas.filter { !it.carpeta }.map { it.nombre }
+            entradas = todas.filter { it.carpeta || esMedia(it.nombre) }
         } catch (e: Exception) {
             android.util.Log.w("Reproductor", "No se pudo listar ${u.titulo}", e)
             error = generateSequence(e as Throwable) { it.cause }.last().let { it.message ?: it.javaClass.simpleName }
@@ -335,7 +341,7 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, marca: Int, onIr: (U
                 if (e.carpeta) FilaCarpeta(e.nombre, null, cuadricula) { onIr(u.entrar(e.nombre)) }
                 else {
                     val uri = u.uri(e.nombre)
-                    FilaArchivo(e.nombre, legible(e.tamano), uri, esVideo(e.nombre), 0, cuadricula, marca) { reproducir(ctx, uri) }
+                    FilaArchivo(e.nombre, legible(e.tamano), uri, esVideo(e.nombre), 0, formatosSubtitulos(e.nombre, nombres), cuadricula, marca) { reproducir(ctx, uri) }
                 }
             }
         }
@@ -380,16 +386,16 @@ private fun FilaCarpeta(nombre: String, detalle: String?, cuadricula: Boolean, o
 }
 
 @Composable
-private fun FilaArchivo(nombre: String, detalle: String, uri: Uri, video: Boolean, duracion: Long, cuadricula: Boolean, marca: Int, onClick: () -> Unit) {
+private fun FilaArchivo(nombre: String, detalle: String, uri: Uri, video: Boolean, duracion: Long, subs: List<String>, cuadricula: Boolean, marca: Int, onClick: () -> Unit) {
     if (cuadricula) {
         Column(Modifier.clip(RoundedCornerShape(10.dp)).combinedClickableSimple(onClick)) {
-            Portada(uri, video, Modifier.fillMaxWidth().aspectRatio(16f / 9), duracion, marca)
+            Portada(uri, video, Modifier.fillMaxWidth().aspectRatio(16f / 9), duracion, marca, subs)
             Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
             Text(detalle, fontSize = 12.sp, color = TextoSec)
         }
     } else {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickableSimple(onClick).padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Portada(uri, video, Modifier.width(132.dp).aspectRatio(16f / 9), duracion, marca)
+            Portada(uri, video, Modifier.width(132.dp).aspectRatio(16f / 9), duracion, marca, subs)
             Column(Modifier.padding(start = 14.dp)) {
                 Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
                 Text(detalle, fontSize = 13.sp, color = TextoSec)
@@ -400,7 +406,7 @@ private fun FilaArchivo(nombre: String, detalle: String, uri: Uri, video: Boolea
 
 /** Miniatura con la duración abajo a la derecha y una barrita de lo ya visto. */
 @Composable
-private fun Portada(uri: Uri, video: Boolean, modifier: Modifier, duracionConocida: Long, marca: Int) {
+private fun Portada(uri: Uri, video: Boolean, modifier: Modifier, duracionConocida: Long, marca: Int, subs: List<String> = emptyList()) {
     val ctx = LocalContext.current
     val clave = uri.toString()
     var imagen by remember(clave) { mutableStateOf(Miniaturas.enMemoria(clave)) }
@@ -414,6 +420,11 @@ private fun Portada(uri: Uri, video: Boolean, modifier: Modifier, duracionConoci
         val img = imagen
         if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Icon(if (video) Icons.Filled.Movie else Icons.Filled.MusicNote, null, Modifier.size(32.dp).align(Alignment.Center), tint = TextoSec)
+        // Formatos de subtítulo junto al video: "SRT", "SRT·ASS".
+        if (subs.isNotEmpty()) Text(
+            subs.joinToString("·"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.Black,
+            modifier = Modifier.align(Alignment.TopStart).padding(5.dp).background(Naranja, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+        )
         if (duracion > 0) Text(
             tiempo(duracion), fontSize = 11.sp, color = Color.White,
             modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).background(Color(0xB0000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),

@@ -20,6 +20,14 @@ class SubtitulosTest {
     }
 
     @Test
+    fun otrosFormatosYMarca() {
+        val dir = listOf("Cap 1.mkv", "Cap 1.es.ass", "Cap 1.srt", "Cap 1.en.vtt", "Cap 1.txt", "Cap 2.mkv")
+        assertEquals(listOf("SRT", "VTT", "ASS"), formatosSubtitulos("Cap 1.mkv", dir))
+        assertEquals("ass", subtitulosDe("Cap 1.mkv", dir).last().formato)
+        assertEquals(emptyList<String>(), formatosSubtitulos("Cap 2.mkv", dir))
+    }
+
+    @Test
     fun idioma() {
         assertEquals("es", idiomaDe("es"))
         assertEquals("en", idiomaDe("EN.forced"))

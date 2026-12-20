@@ -96,7 +96,7 @@ object Smb {
         ruta, EnumSet.of(AccessMask.GENERIC_READ), null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null
     )
 
-    /** Los .srt que acompañan a un video en su carpeta del servidor, como URIs smb. */
+    /** Los subtítulos que acompañan a un video en su carpeta del servidor, como URIs smb. */
     fun subtitulos(ctx: Context, video: Uri): List<Pair<Uri, SubtituloHermano>> {
         val seg = video.pathSegments
         val dir = seg.drop(1).dropLast(1).joinToString("/")
