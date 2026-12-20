@@ -49,6 +49,7 @@ import kotlin.coroutines.coroutineContext
 
 private const val TAG = "copia"
 private const val TAG_NOMBRE = "n:"
+private const val TAG_DESTINO = "d:"
 private const val CANAL = "copias"
 
 /** Nombre temporal mientras se copia; solo al terminar bien se renombra al final. */
@@ -64,7 +65,7 @@ object Copia {
         val nombre = origen.lastPathSegment ?: "archivo"
         val req = OneTimeWorkRequestBuilder<CopiaWorker>()
             .setInputData(workDataOf("origen" to origen.toString(), "destino" to destino.toString()))
-            .addTag(TAG).addTag(TAG_NOMBRE + nombre)
+            .addTag(TAG).addTag(TAG_NOMBRE + nombre).addTag(TAG_DESTINO + destinoLegible(destino))
             .build()
         WorkManager.getInstance(ctx).enqueueUniqueWork("copias", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
     }
@@ -94,7 +95,12 @@ class CopiaWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             for (u in todos) {
                 nombreActual = u.lastPathSegment ?: "archivo"
                 if (u != origen && existe(destino, nombreActual)) continue // subtítulo ya presente: se salta
-                copiarUno(u, destino)
+                // Si la PC cortó la conexión a mitad, se reconecta y se reintenta una vez (el .parte se rehace desde cero).
+                try { copiarUno(u, destino) } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException || !Smb.conexionCaida(e)) throw e
+                    Smb.olvidarConexiones()
+                    copiarUno(u, destino)
+                }
             }
             Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -219,44 +225,72 @@ class CopiaWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
 
 private fun mb(b: Long) = if (b >= 1L shl 30) "%.2f GB".format(b / 1073741824.0) else "%.1f MB".format(b / 1048576.0)
 
-/** Copias en curso (con progreso y Cancelar) y las que fallaron (con el motivo y Descartar). Sin copias, no dibuja nada. */
+/** Cuántas copias están en curso o en cola (para el numerito de la pestaña). */
 @Composable
-fun BarraCopias(modifier: Modifier = Modifier) {
+fun transferenciasActivas(): Int {
+    val lista by WorkManager.getInstance(LocalContext.current).getWorkInfosByTagFlow(TAG).collectAsState(emptyList())
+    return lista.count { !it.state.isFinished }
+}
+
+/** Dónde va la copia, legible: "PC · Descargas/Series" o "Teléfono · Download". */
+fun destinoLegible(destino: Uri): String = when (destino.scheme) {
+    "smb" -> "PC · " + destino.pathSegments.joinToString("/")
+    else -> "Teléfono · " + destino.path.orEmpty().removePrefix("/storage/emulated/0").trim('/').ifEmpty { "almacenamiento" }
+}
+
+/** Pestaña Transferencias: en curso (progreso y Cancelar), en cola, terminadas y con error. */
+@Composable
+fun PantallaTransferencias() {
     val wm = WorkManager.getInstance(LocalContext.current)
     val lista by wm.getWorkInfosByTagFlow(TAG).collectAsState(emptyList())
-    val activas = lista.filter { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
-    val fallidas = lista.filter { it.state == WorkInfo.State.FAILED }
-    if (activas.isEmpty() && fallidas.isEmpty()) return
-    fun nombre(w: WorkInfo): String =
-        w.tags.firstOrNull { it.startsWith(TAG_NOMBRE) }?.removePrefix(TAG_NOMBRE) ?: "archivo"
     val naranja = Color(0xFFF97316)
-    Column(
-        modifier.fillMaxWidth().background(Color(0xFF1B1B20), RoundedCornerShape(12.dp)).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    val sec = Color(0xFFA1A1AA)
+    fun etiqueta(w: WorkInfo, pre: String) = w.tags.firstOrNull { it.startsWith(pre) }?.removePrefix(pre)
+    // Primero lo que está corriendo, luego la cola, luego lo terminado.
+    val orden = lista.sortedBy { when (it.state) { WorkInfo.State.RUNNING -> 0; WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> 1; else -> 2 } }
+    androidx.compose.foundation.lazy.LazyColumn(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        for (w in activas) {
+        if (orden.isEmpty()) item {
+            Text(
+                "No hay transferencias. Mantén pulsado un archivo y elige «Copiar a la PC…» o «Copiar al teléfono…».",
+                color = sec, modifier = Modifier.padding(8.dp),
+            )
+        }
+        if (orden.any { it.state.isFinished }) item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton({ wm.pruneWork() }) { Text("Limpiar terminadas", color = naranja) }
+            }
+        }
+        items(orden.size) { i ->
+            val w = orden[i]
             val p: Data = w.progress
             val total = p.getLong("total", 0)
             val copiados = p.getLong("copiados", 0)
-            Column {
+            val nombre = p.getString("nombre") ?: etiqueta(w, TAG_NOMBRE) ?: "archivo"
+            Column(
+                Modifier.fillMaxWidth().background(Color(0xFF1B1B20), RoundedCornerShape(12.dp)).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Copiando ${p.getString("nombre") ?: nombre(w)}", color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            if (w.state != WorkInfo.State.RUNNING) "En cola" else if (total > 0) "${copiados * 100 / total} % · ${mb(copiados)} / ${mb(total)}" else "Preparando…",
-                            color = Color(0xFFB0B0B8), fontSize = 11.sp,
-                        )
+                        Text(nombre, color = Color.White, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        etiqueta(w, TAG_DESTINO)?.let { Text("→ $it", color = sec, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
-                    TextButton({ wm.cancelWorkById(w.id) }) { Text("Cancelar", color = naranja) }
+                    if (!w.state.isFinished) TextButton({ wm.cancelWorkById(w.id) }) { Text("Cancelar", color = naranja) }
                 }
-                if (total > 0 && w.state == WorkInfo.State.RUNNING)
-                    LinearProgressIndicator(progress = { copiados.toFloat() / total }, Modifier.fillMaxWidth(), color = naranja, trackColor = Color(0xFF34343C))
-            }
-        }
-        for (w in fallidas) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(w.outputData.getString("error") ?: "No se pudo copiar «${nombre(w)}»", color = Color(0xFFFF8A80), fontSize = 12.sp, modifier = Modifier.weight(1f))
-                TextButton({ wm.pruneWork() }) { Text("Descartar", color = naranja) }
+                when (w.state) {
+                    WorkInfo.State.RUNNING -> {
+                        Text(if (total > 0) "${copiados * 100 / total} % · ${mb(copiados)} de ${mb(total)}" else "Preparando…", color = sec, fontSize = 12.sp)
+                        if (total > 0) LinearProgressIndicator(progress = { copiados.toFloat() / total }, Modifier.fillMaxWidth(), color = naranja, trackColor = Color(0xFF34343C))
+                    }
+                    WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> Text("En cola", color = sec, fontSize = 12.sp)
+                    WorkInfo.State.SUCCEEDED -> Text("Copiado ✓", color = Color(0xFF86EFAC), fontSize = 12.sp)
+                    WorkInfo.State.CANCELLED -> Text("Cancelado", color = sec, fontSize = 12.sp)
+                    WorkInfo.State.FAILED -> Text(w.outputData.getString("error") ?: "No se pudo copiar", color = Color(0xFFFF8A80), fontSize = 12.sp)
+                }
             }
         }
     }

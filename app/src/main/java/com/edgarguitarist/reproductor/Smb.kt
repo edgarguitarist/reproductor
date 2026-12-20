@@ -87,18 +87,43 @@ object Smb {
     }
 
     /** Las carpetas compartidas de disco del equipo, sin las administrativas (C$, ADMIN$…). */
-    fun compartidas(ctx: Context, host: String): List<String> =
+    fun compartidas(ctx: Context, host: String): List<String> = conReconexion {
         ServerService(SMBTransportFactories.SRVSVC.getTransport(sesion(ctx, host, "")))
             .shares1.filter { it.type and 0xFF == 0 && !it.netName.endsWith("$") }
             .map { it.netName }.sortedBy { it.lowercase() }
+    }
 
-    fun listar(ctx: Context, host: String, share: String, ruta: String): List<Entrada> =
+    fun listar(ctx: Context, host: String, share: String, ruta: String): List<Entrada> = conReconexion {
         disco(ctx, host, share).list(ruta.replace('/', '\\'))
             .filter { it.fileName != "." && it.fileName != ".." && !it.fileName.startsWith(".") }
             .map {
                 Entrada(it.fileName, it.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L, it.endOfFile, it.lastWriteTime.toEpochMillis())
             }
             .sortedWith(compareBy({ !it.carpeta }, { it.nombre.lowercase() }))
+    }
+
+    /**
+     * La PC puede cerrar la sesión por su cuenta (inactividad, reinicio, Wi-Fi que se cayó) y las conexiones guardadas
+     * quedan inservibles ("DiskShare has already been closed"). Si pasa, se olvidan y se reintenta una vez.
+     */
+    fun <T> conReconexion(bloque: () -> T): T = try {
+        bloque()
+    } catch (e: Exception) {
+        if (!conexionCaida(e)) throw e
+        olvidarConexiones()
+        bloque()
+    }
+
+    fun conexionCaida(e: Throwable): Boolean = generateSequence(e) { it.cause }.any {
+        it.message.orEmpty().contains("closed", true) || it is com.hierynomus.protocol.transport.TransportException ||
+            it is java.net.SocketException || it is java.io.EOFException
+    }
+
+    @Synchronized
+    fun olvidarConexiones() {
+        discos.clear()
+        sesiones.clear()
+    }
 
     fun abrirArchivo(share: DiskShare, ruta: String): File = share.openFile(
         ruta, EnumSet.of(AccessMask.GENERIC_READ), null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null

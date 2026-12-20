@@ -56,7 +56,7 @@ private val Tarjeta = Color(0xFF1B1B20)
 private val TextoSec = Color(0xFFA1A1AA)
 
 @Composable
-fun PantallaAjustes(onBuscarActualizacion: () -> Unit) {
+fun PantallaAjustes() {
     val ctx = LocalContext.current
     val alcance = rememberCoroutineScope()
     var idioma by remember { mutableStateOf(Ajustes.idiomaSubtitulos(ctx)) }
@@ -64,23 +64,8 @@ fun PantallaAjustes(onBuscarActualizacion: () -> Unit) {
     var imagenes by remember { mutableStateOf(Ajustes.mostrarImagenes(ctx)) }
     var cache by remember { mutableLongStateOf(-1) }
     var confirmar by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
-    var buscando by remember { mutableStateOf(false) }
     val dirMiniaturas = remember { File(ctx.cacheDir, "miniaturas") }
     LaunchedEffect(Unit) { cache = withContext(Dispatchers.IO) { dirMiniaturas.walk().filter { it.isFile }.sumOf { it.length() } } }
-
-    val info = remember {
-        val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
-        @Suppress("DEPRECATION")
-        val codigo = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
-        listOf(
-            "Versión" to "${pi.versionName} (código $codigo)",
-            "Paquete" to ctx.packageName,
-            "Dispositivo" to "${Build.MANUFACTURER} ${Build.MODEL}",
-            "Android" to "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-            "Motor de video" to "Media3 ${MediaLibraryInfo.VERSION}",
-            "SMB" to "smbj 0.13 · dcerpc 0.12",
-        )
-    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Seccion("Subtítulos") {
@@ -118,27 +103,6 @@ fun PantallaAjustes(onBuscarActualizacion: () -> Unit) {
                 }
             }
         }
-        Seccion("Información") {
-            for ((k, v) in info) Row {
-                Text(k, color = TextoSec, modifier = Modifier.width(120.dp), fontSize = 14.sp)
-                Text(v, fontSize = 14.sp, fontFamily = if (k == "Paquete") FontFamily.Monospace else null)
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !buscando, onClick = {
-                    buscando = true
-                    alcance.launch {
-                        val n = Actualizador.buscar(ctx)
-                        buscando = false
-                        if (n == null) Toast.makeText(ctx, "Ya tienes la última versión (o no hay conexión).", Toast.LENGTH_LONG).show()
-                        else onBuscarActualizacion()
-                    }
-                }) { Text(if (buscando) "Buscando…" else "Buscar actualización") }
-                OutlinedButton(onClick = {
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/edgarguitarist/reproductor/releases")))
-                }) { Text("Ver releases") }
-            }
-        }
     }
 
     confirmar?.let { (texto, accion) ->
@@ -159,9 +123,10 @@ private fun Seccion(titulo: String, contenido: @Composable ColumnScope.() -> Uni
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun <T> Opciones(opciones: List<Pair<T, String>>, actual: T, onElegir: (T) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((v, texto) in opciones) FilterChip(actual == v, { onElegir(v) }, { Text(texto) })
     }
 }
@@ -171,5 +136,75 @@ private fun Accion(texto: String, detalle: String?, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(texto, Modifier.weight(1f))
         detalle?.let { Text(it, color = TextoSec, fontSize = 13.sp) }
+    }
+}
+
+/** Pestaña Acerca de: quién la hizo, versión, datos técnicos, actualizaciones y librerías. */
+@Composable
+fun PantallaAcerca(onBuscarActualizacion: () -> Unit) {
+    val ctx = LocalContext.current
+    val alcance = rememberCoroutineScope()
+    var buscando by remember { mutableStateOf(false) }
+    val pi = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0) }
+    @Suppress("DEPRECATION")
+    val codigo = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
+    fun abrir(url: String) = ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            // El ícono de la app es adaptativo (Compose no lo dibuja): se arma con su figura sobre el fondo naranja.
+            Box(Modifier.size(88.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xFFEA580C)), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(88.dp))
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("Reproductor", fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+            Text("Versión ${pi.versionName}", color = TextoSec)
+            Spacer(Modifier.height(6.dp))
+            Text("Hecha por Edgar · edgarguitarist", color = Naranja)
+        }
+        Seccion("La app") {
+            Text(
+                "Reproductor de audio, video e imágenes para el teléfono y las carpetas compartidas de la red (SMB), " +
+                    "con subtítulos automáticos, copias entre el teléfono y la PC, y actualizaciones desde GitHub.",
+                fontSize = 14.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !buscando, onClick = {
+                    buscando = true
+                    alcance.launch {
+                        val n = Actualizador.buscar(ctx)
+                        buscando = false
+                        if (n == null) Toast.makeText(ctx, "Ya tienes la última versión (o no hay conexión).", Toast.LENGTH_LONG).show()
+                        else onBuscarActualizacion()
+                    }
+                }) { Text(if (buscando) "Buscando…" else "Buscar actualización") }
+                OutlinedButton(onClick = { abrir("https://github.com/edgarguitarist/reproductor") }) { Text("Código") }
+            }
+        }
+        Seccion("Información de desarrollo") {
+            for ((k, v) in listOf(
+                "Versión" to "${pi.versionName} (código $codigo)",
+                "Paquete" to ctx.packageName,
+                "Dispositivo" to "${Build.MANUFACTURER} ${Build.MODEL}",
+                "Android" to "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+                "Motor de video" to "Media3 ${MediaLibraryInfo.VERSION}",
+            )) Row {
+                Text(k, color = TextoSec, modifier = Modifier.width(120.dp), fontSize = 14.sp)
+                Text(v, fontSize = 14.sp, fontFamily = if (k == "Paquete") FontFamily.Monospace else null)
+            }
+            TextButton(onClick = { abrir("https://github.com/edgarguitarist/reproductor/releases") }) { Text("Ver todas las versiones") }
+        }
+        Seccion("Hecha con") {
+            for ((nombre, licencia) in listOf(
+                "AndroidX Media3 (ExoPlayer)" to "Apache 2.0",
+                "Jetpack Compose y WorkManager" to "Apache 2.0",
+                "smbj" to "Apache 2.0",
+                "smbj-rpc (dcerpc)" to "BSD 3-Clause",
+                "Bouncy Castle" to "Bouncy Castle (tipo MIT)",
+            )) Row {
+                Text(nombre, Modifier.weight(1f), fontSize = 14.sp)
+                Text(licencia, color = TextoSec, fontSize = 13.sp)
+            }
+        }
     }
 }

@@ -41,6 +41,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -100,13 +103,17 @@ fun reproducir(ctx: Context, uri: Uri, lista: List<Uri> = listOf(uri)) {
 
 private fun nombreDe(uri: Uri) = Uri.decode(uri.lastPathSegment ?: "").substringAfterLast('/')
 
-/** Abre lo elegido con lo que corresponde: imágenes al visor, audio y video al reproductor; cada uno con su lista. */
+/** Abre lo elegido con lo que corresponde (imágenes al visor, audio y video al reproductor) con la lista de su mismo tipo. */
 private fun abrir(ctx: Context, elegido: Uri, carpeta: List<Uri>) {
     if (esImagen(nombreDe(elegido))) ctx.startActivity(
         Intent(ctx, VisorActivity::class.java).setData(elegido)
             .putStringArrayListExtra("lista", ArrayList(carpeta.filter { esImagen(nombreDe(it)) }.map(Uri::toString)))
     )
-    else reproducir(ctx, elegido, carpeta.filter { esReproducible(nombreDe(it)) })
+    else {
+        // Lo que sigue es del mismo tipo: tras un video, otro video; tras un audio, otro audio.
+        val video = esVideo(nombreDe(elegido))
+        reproducir(ctx, elegido, carpeta.filter { nombreDe(it).let { n -> esReproducible(n) && esVideo(n) == video } })
+    }
 }
 
 private fun legible(bytes: Long): String = when {
@@ -132,7 +139,7 @@ private data class UbicacionRed(val servidor: Servidor, val share: String, val r
     fun uri(nombre: String) = Smb.uri(servidor.host, share, "$ruta/$nombre")
 }
 
-private enum class Pestana { LOCAL, RED }
+private enum class Pestana { LOCAL, RED, TRANSFERENCIAS, AJUSTES, ACERCA }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,14 +158,12 @@ private fun Inicio() {
     var nuevo by remember { mutableStateOf(false) }
     var pidiendoUrl by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    var ajustes by rememberSaveable { mutableStateOf(false) }
     var revisarActualizacion by remember { mutableIntStateOf(0) }
     var marca by remember { mutableIntStateOf(0) } // sube al volver del reproductor: refresca progreso e historial
     LifecycleResumeEffect(Unit) { marca++; onPauseOrDispose { } }
     val elegir = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { u -> reproducir(ctx, u) } }
 
     val atras: (() -> Unit)? = when {
-        ajustes -> { { ajustes = false } }
         pestana == Pestana.LOCAL && carpeta != null -> { { carpeta = null } }
         pestana == Pestana.RED && red != null -> { { red = red!!.arriba() } }
         else -> null
@@ -173,14 +178,18 @@ private fun Inicio() {
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Fondo),
                 navigationIcon = { atras?.let { IconButton(onClick = it) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Atrás") } } },
                 title = {
-                    val t = if (ajustes) "Ajustes e información" else when (pestana) {
+                    val t = when (pestana) {
                         Pestana.LOCAL -> carpeta?.nombre ?: "Carpetas"
                         Pestana.RED -> red?.titulo ?: "Red"
+                        Pestana.TRANSFERENCIAS -> "Transferencias"
+                        Pestana.AJUSTES -> "Ajustes"
+                        Pestana.ACERCA -> "Acerca de"
                     }
                     Text(t, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                 },
                 actions = {
-                    if (!ajustes) Box {
+                    val explorando = pestana == Pestana.LOCAL || pestana == Pestana.RED
+                    if (explorando) Box {
                         IconButton(onClick = { menuOrden = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Ordenar") }
                         DropdownMenu(menuOrden, { menuOrden = false }) {
                             Text("Ordenar por", fontSize = 13.sp, color = TextoSec, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
@@ -195,7 +204,7 @@ private fun Inicio() {
                             )
                         }
                     }
-                    if (!ajustes) IconButton(onClick = { cuadricula = !cuadricula; prefs.edit().putBoolean("cuadricula", cuadricula).apply() }) {
+                    if (explorando) IconButton(onClick = { cuadricula = !cuadricula; prefs.edit().putBoolean("cuadricula", cuadricula).apply() }) {
                         Icon(if (cuadricula) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView, if (cuadricula) "Ver en lista" else "Ver en cuadrícula")
                     }
                     Box {
@@ -204,23 +213,33 @@ private fun Inicio() {
                             DropdownMenuItem({ Text("Abrir archivo…") }, { menu = false; elegir.launch(arrayOf("video/*", "audio/*")) })
                             DropdownMenuItem({ Text("Abrir URL…") }, { menu = false; pidiendoUrl = true })
                             DropdownMenuItem({ Text("Agregar equipo de red…") }, { menu = false; nuevo = true })
-                            HorizontalDivider()
-                            DropdownMenuItem({ Text("Ajustes e información") }, { menu = false; ajustes = true })
                         }
                     }
                 },
             )
         },
         bottomBar = {
+            val activas = transferenciasActivas()
             NavigationBar(containerColor = Color(0xFF151518)) {
-                NavigationBarItem(!ajustes && pestana == Pestana.LOCAL, { ajustes = false; pestana = Pestana.LOCAL }, { Icon(Icons.Filled.PhoneAndroid, null) }, label = { Text("Local") })
-                NavigationBarItem(!ajustes && pestana == Pestana.RED, { ajustes = false; pestana = Pestana.RED }, { Icon(Icons.Filled.Lan, null) }, label = { Text("Red") })
+                @Composable
+                fun Item(p: Pestana, icono: ImageVector, texto: String, insignia: Int = 0) = NavigationBarItem(
+                    pestana == p, { pestana = p },
+                    { BadgedBox(badge = { if (insignia > 0) Badge { Text("$insignia") } }) { Icon(icono, null) } },
+                    label = { Text(texto, maxLines = 1, fontSize = 10.sp, softWrap = false) },
+                )
+                Item(Pestana.LOCAL, Icons.Filled.PhoneAndroid, "Local")
+                Item(Pestana.RED, Icons.Filled.Lan, "Red")
+                Item(Pestana.TRANSFERENCIAS, Icons.Filled.SwapVert, "Copias", activas)
+                Item(Pestana.AJUSTES, Icons.Filled.Settings, "Ajustes")
+                Item(Pestana.ACERCA, Icons.Filled.Info, "Acerca de")
             }
         },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            if (ajustes) PantallaAjustes { Actualizador.olvidarOmision(ctx); revisarActualizacion++ }
-            else when (pestana) {
+            when (pestana) {
+                Pestana.TRANSFERENCIAS -> PantallaTransferencias()
+                Pestana.AJUSTES -> PantallaAjustes()
+                Pestana.ACERCA -> PantallaAcerca { Actualizador.olvidarOmision(ctx); revisarActualizacion++ }
                 Pestana.LOCAL -> PantallaLocal(carpeta, cuadricula, orden, marca) { carpeta = it }
                 Pestana.RED -> {
                     val u = red
@@ -260,6 +279,9 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
     var carpetas by remember { mutableStateOf<List<CarpetaLocal>?>(null) }
     var recarga by remember { mutableIntStateOf(0) }
     var moviendo by remember { mutableStateOf<Medio?>(null) }
+    var acciones by remember { mutableStateOf<Medio?>(null) }
+    var copiando by remember { mutableStateOf<Medio?>(null) }
+    val pedirNotificaciones = rememberPedirNotificaciones()
     val alcance = rememberCoroutineScope() // con la pantalla, no con el diálogo: cerrarlo no debe cancelar el refresco
     val pedirViejo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permiso = it }
     LifecycleResumeEffect(Unit) { permiso = Local.tienePermiso(ctx); onPauseOrDispose { } }
@@ -314,12 +336,16 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
             items(medios, key = { it.ruta }) { m ->
                 FilaArchivo(
                     m.nombre, legible(m.tamano), m.uri, m.video, m.duracion, formatosSubtitulos(m.nombre, nombres), cuadricula, marca,
-                    version = "${m.tamano}-${m.modificado}", onLongClick = { moviendo = m },
+                    version = "${m.tamano}-${m.modificado}", onLongClick = { acciones = m },
                 ) { abrir(ctx, m.uri, uris) }
             }
         }
     }
 
+    AccionesLocal(acciones, onMover = { acciones = null; moviendo = it }, onCopiar = { acciones = null; copiando = it }) { acciones = null }
+    copiando?.let { m ->
+        DestinoRed(m.nombre, onElegir = { destino -> copiando = null; pedirNotificaciones(); Copia.copiar(ctx, m.uri, destino) }) { copiando = null }
+    }
     moviendo?.let { m ->
         val raiz = remember { android.os.Environment.getExternalStorageDirectory() }
         DialogoMover(
@@ -339,6 +365,12 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
             onCerrar = { moviendo = null },
         )
     }
+}
+
+@Composable
+private fun AccionesLocal(m: Medio?, onMover: (Medio) -> Unit, onCopiar: (Medio) -> Unit, onCerrar: () -> Unit) {
+    m ?: return
+    MenuAcciones(m.nombre, listOf("Mover…" to { onMover(m) }, "Copiar a la PC…" to { onCopiar(m) }), onCerrar)
 }
 
 private fun contar(medios: List<Medio>): String {
@@ -404,6 +436,9 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
     var error by remember { mutableStateOf<String?>(null) }
     var intento by remember { mutableIntStateOf(0) }
     var moviendo by remember { mutableStateOf<Entrada?>(null) }
+    var acciones by remember { mutableStateOf<Entrada?>(null) }
+    var copiando by remember { mutableStateOf<Entrada?>(null) }
+    val pedirNotificaciones = rememberPedirNotificaciones()
     val alcance = rememberCoroutineScope() // con la pantalla, no con el diálogo: cerrarlo no debe cancelar el refresco
 
     LaunchedEffect(u, intento) {
@@ -447,13 +482,21 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
                     val uri = u.uri(e.nombre)
                     FilaArchivo(
                         e.nombre, legible(e.tamano), uri, esVideo(e.nombre), 0, formatosSubtitulos(e.nombre, nombres), cuadricula, marca,
-                        version = "${e.tamano}-${e.modificado}", onLongClick = { moviendo = e },
+                        version = "${e.tamano}-${e.modificado}", onLongClick = { acciones = e },
                     ) { abrir(ctx, uri, uris) }
                 }
             }
         }
     }
 
+    acciones?.let { e ->
+        MenuAcciones(e.nombre, listOf("Mover…" to { acciones = null; moviendo = e }, "Copiar al teléfono…" to { acciones = null; copiando = e })) { acciones = null }
+    }
+    copiando?.let { e ->
+        DestinoTelefono(e.nombre, onElegir = { destino ->
+            copiando = null; pedirNotificaciones(); Copia.copiar(ctx, u.uri(e.nombre), destino)
+        }) { copiando = null }
+    }
     moviendo?.let { e ->
         val host = u.servidor.host
         DialogoMover(
@@ -604,6 +647,7 @@ private fun DialogoMover(
     nombre: String, inicio: String, raiz: String,
     listar: suspend (String) -> List<String>, crear: suspend (String) -> Unit,
     onMover: (String) -> Unit, onCerrar: () -> Unit,
+    titulo: String = "Mover «$nombre»", boton: String = "Mover aquí", sePuedeElegir: (String) -> Boolean = { true },
 ) {
     var ruta by remember { mutableStateOf(inicio.trim('/')) }
     var recarga by remember { mutableIntStateOf(0) }
@@ -617,7 +661,7 @@ private fun DialogoMover(
     fun hija(n: String) = if (ruta.isEmpty()) n else "$ruta/$n"
     AlertDialog(
         onDismissRequest = onCerrar,
-        title = { Text("Mover «$nombre»", maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 18.sp) },
+        title = { Text(titulo, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 18.sp) },
         text = {
             Column {
                 Text(listOf(raiz, ruta).filter { it.isNotEmpty() }.joinToString("/"), color = Naranja, fontSize = 13.sp, maxLines = 2)
@@ -634,7 +678,7 @@ private fun DialogoMover(
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
             }
         },
-        confirmButton = { TextButton(onClick = { onMover(ruta) }) { Text("Mover aquí") } },
+        confirmButton = { TextButton(enabled = sePuedeElegir(ruta), onClick = { onMover(ruta) }) { Text(boton) } },
         dismissButton = { TextButton(onClick = onCerrar) { Text("Cancelar") } },
     )
     nueva?.let { n ->
@@ -668,3 +712,85 @@ private fun FilaDestino(icono: ImageVector, texto: String, onClick: () -> Unit) 
 
 /** La miniatura y la duración guardadas valen mientras el archivo no cambie: la clave lleva tamaño y fecha. */
 private fun claveMiniatura(uri: Uri, version: String) = if (version.isEmpty()) uri.toString() else "$uri#$version"
+
+/** Menú al mantener pulsado un archivo. */
+@Composable
+private fun MenuAcciones(nombre: String, opciones: List<Pair<String, () -> Unit>>, onCerrar: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCerrar,
+        title = { Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 17.sp) },
+        text = {
+            Column {
+                for ((texto, accion) in opciones) Text(
+                    texto, fontSize = 16.sp,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).combinedClickable(onClick = accion).padding(vertical = 14.dp, horizontal = 4.dp),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onCerrar) { Text("Cancelar") } },
+    )
+}
+
+/** Elegir carpeta destino en la red: equipo / carpeta compartida / subcarpetas. */
+@Composable
+private fun DestinoRed(nombre: String, onElegir: (Uri) -> Unit, onCerrar: () -> Unit) {
+    val ctx = LocalContext.current
+    val hosts = remember { Servidores.leer(ctx).map { it.host }.distinct() }
+    if (hosts.isEmpty()) {
+        AlertDialog(onDismissRequest = onCerrar, text = { Text("Primero agrega tu PC en la pestaña Red.") },
+            confirmButton = { TextButton(onClick = onCerrar) { Text("Entendido") } })
+        return
+    }
+    fun partes(r: String) = r.split('/').filter { it.isNotEmpty() }
+    DialogoMover(
+        nombre = nombre, inicio = if (hosts.size == 1) hosts[0] else "", raiz = "Red",
+        listar = { r ->
+            val s = partes(r)
+            when (s.size) {
+                0 -> hosts
+                1 -> Smb.compartidas(ctx, s[0])
+                else -> Smb.listar(ctx, s[0], s[1], s.drop(2).joinToString("/")).filter { it.carpeta }.map { it.nombre }.sortedWith(::compararNatural)
+            }
+        },
+        crear = { r ->
+            val s = partes(r)
+            if (s.size < 3) error("Elige primero una carpeta compartida")
+            Smb.disco(ctx, s[0], s[1]).mkdir(s.drop(2).joinToString("\\"))
+        },
+        onMover = { r -> val s = partes(r); onElegir(Smb.uri(s[0], s[1], s.drop(2).joinToString("/"))) },
+        onCerrar = onCerrar,
+        titulo = "Copiar «$nombre» a la PC", boton = "Copiar aquí", sePuedeElegir = { partes(it).size >= 2 },
+    )
+}
+
+/** Elegir carpeta destino en el teléfono. */
+@Composable
+private fun DestinoTelefono(nombre: String, onElegir: (Uri) -> Unit, onCerrar: () -> Unit) {
+    val ctx = LocalContext.current
+    if (!Local.tienePermiso(ctx)) {
+        AlertDialog(onDismissRequest = onCerrar, text = { Text("Primero da acceso a los archivos en la pestaña Local.") },
+            confirmButton = { TextButton(onClick = onCerrar) { Text("Entendido") } })
+        return
+    }
+    val raiz = remember { android.os.Environment.getExternalStorageDirectory() }
+    DialogoMover(
+        nombre = nombre, inicio = "Download", raiz = "Teléfono",
+        listar = { r -> java.io.File(raiz, r).listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.map { it.name }.orEmpty().sortedWith(::compararNatural) },
+        crear = { r -> if (!java.io.File(raiz, r).mkdirs()) error("No se pudo crear la carpeta") },
+        onMover = { r -> onElegir(Uri.fromFile(java.io.File(raiz, r))) },
+        onCerrar = onCerrar,
+        titulo = "Copiar «$nombre» al teléfono", boton = "Copiar aquí",
+    )
+}
+
+/** Android 13+: pide permiso de notificaciones (para ver el avance de la copia). La copia sigue igual sin él. */
+@Composable
+private fun rememberPedirNotificaciones(): () -> Unit {
+    val ctx = LocalContext.current
+    val lanzador = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    return {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) lanzador.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+}

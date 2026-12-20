@@ -32,8 +32,11 @@ class SmbDataSource(private val ctx: Context) : BaseDataSource(true) {
         uri = dataSpec.uri
         transferInitializing(dataSpec)
         try {
-            val (share, ruta) = Smb.ubicar(ctx, dataSpec.uri)
-            val f = Smb.abrirArchivo(share, ruta).also { archivo = it }
+            val (share, ruta, f) = Smb.conReconexion {
+                val (s, r) = Smb.ubicar(ctx, dataSpec.uri)
+                Triple(s, r, Smb.abrirArchivo(s, r))
+            }
+            archivo = f
             var total = f.fileInformation.standardInformation.endOfFile
             if (esSubtitulo(ruta)) {
                 val crudo = ByteArray(total.toInt())

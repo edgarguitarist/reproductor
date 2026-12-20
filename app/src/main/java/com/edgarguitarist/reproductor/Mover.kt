@@ -37,7 +37,9 @@ object Mover {
     }
 
     /** [destino]: ruta dentro del mismo share, con "/" ("" = raíz del share). */
-    fun red(ctx: Context, uri: Uri, destino: String): String? {
+    fun red(ctx: Context, uri: Uri, destino: String): String? = Smb.conReconexion { redUnaVez(ctx, uri, destino) }
+
+    private fun redUnaVez(ctx: Context, uri: Uri, destino: String): String? {
         val (share, ruta) = Smb.ubicar(ctx, uri)
         val dir = ruta.substringBeforeLast('\\', "")
         val dest = destino.trim('/').replace('/', '\\')

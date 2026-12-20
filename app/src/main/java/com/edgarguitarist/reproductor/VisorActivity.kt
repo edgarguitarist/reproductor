@@ -212,8 +212,7 @@ private suspend fun cargar(ctx: Context, s: String, lado: Int): Drawable = withC
     val uri = Uri.parse(s)
     val fuente = when (uri.scheme) {
         "smb" -> {
-            val (share, ruta) = Smb.ubicar(ctx, uri)
-            val bytes = Smb.abrirArchivo(share, ruta).use { f ->
+            val bytes = Smb.conReconexion { val (share, ruta) = Smb.ubicar(ctx, uri); Smb.abrirArchivo(share, ruta).use { f ->
                 val total = f.fileInformation.standardInformation.endOfFile.toInt()
                 val maxLectura = share.treeConnect.session.connection.negotiatedProtocol.maxReadSize
                 val b = ByteArray(total)
@@ -224,7 +223,7 @@ private suspend fun cargar(ctx: Context, s: String, lado: Int): Drawable = withC
                     leido += n
                 }
                 if (leido < total) b.copyOf(leido) else b
-            }
+            } }
             ImageDecoder.createSource(ByteBuffer.wrap(bytes))
         }
         "file" -> ImageDecoder.createSource(java.io.File(uri.path!!))

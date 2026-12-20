@@ -18,6 +18,15 @@ Reproductor de audio y video para Android, al estilo MX Player, con lo que a MX 
 - **Reproductor**: se pone en horizontal (o vertical si el video lo es), barra superior con título, aspecto, rotar y
   bloqueo. Gestos: deslizar a la derecha = volumen, a la izquierda = brillo, horizontal = avanzar/retroceder, doble
   toque a los lados = ±10 s, pellizcar = ajustar/llenar.
+- **Ordenar** por nombre (natural: Cap 2 antes que Cap 10), fecha, tamaño o duración. Al abrir un archivo, siguiente y
+  anterior recorren la carpeta en ese orden y solo con archivos del mismo tipo (video, audio o imagen).
+- **Mover** (mantener pulsado): a otra carpeta del mismo lugar, con sus subtítulos, sin sobrescribir nunca.
+- **Copiar entre el teléfono y la PC** en las dos direcciones, en segundo plano con notificación (WorkManager). Escribe a
+  `.parte` y renombra solo al terminar completo. Pestaña *Copias* con el avance y el historial.
+- **Imágenes**: JPG, PNG, WebP y GIF animados, HEIC, AVIF… con zoom y deslizar entre ellas.
+- **Ajustes** (idioma de subtítulos, salto del doble toque, mostrar imágenes, limpiar caché/historial/posiciones) y
+  **Acerca de** (versión, datos técnicos, buscar actualización, librerías).
+- Si la PC corta la conexión, la app se reconecta sola y reintenta una vez.
 - **Retoma donde quedó** cada archivo y **se actualiza sola** desde los releases de este repo.
 - También abre archivos sueltos, URLs http(s) y sirve de "Abrir con" para video y audio.
 
@@ -61,4 +70,5 @@ docker run -d --rm --name reproductor-smb -p 4445:445 -e USER=edgar -e PASS=prue
 
 - Descubrir equipos en la red (hoy hay que escribir la IP).
 - Elegir un subtítulo a mano, y marcar los subtítulos que vienen dentro del MKV.
+- Copiar carpetas enteras (hoy se copia archivo por archivo).
 - Reproducción en segundo plano para audio.

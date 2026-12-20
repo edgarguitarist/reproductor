@@ -60,7 +60,7 @@ object Miniaturas {
             else if (esImagen(f.name)) escalada(f.readBytes())
             else @Suppress("DEPRECATION") if (video) ThumbnailUtils.createVideoThumbnail(f.path, android.provider.MediaStore.Video.Thumbnails.MINI_KIND) else null
         }
-        "smb" -> deRed(ctx, uri, clave)
+        "smb" -> Smb.conReconexion { deRed(ctx, uri, clave) }
         else -> null
     }
 
