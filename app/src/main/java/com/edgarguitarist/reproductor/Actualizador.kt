@@ -83,6 +83,9 @@ object Actualizador {
     fun omitir(ctx: Context, n: Nueva) = prefs(ctx).edit()
         .putString("omitida", n.version).putLong("omitida_en", System.currentTimeMillis()).apply()
 
+    /** Al buscar a mano desde Ajustes, un "Ahora no" anterior no debe esconder la versión nueva. */
+    fun olvidarOmision(ctx: Context) = prefs(ctx).edit().remove("omitida").apply()
+
     fun toca(ctx: Context, n: Nueva): Boolean {
         val p = prefs(ctx)
         return p.getString("omitida", null) != n.version ||

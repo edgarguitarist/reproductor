@@ -151,17 +151,20 @@ private fun Inicio() {
     var nuevo by remember { mutableStateOf(false) }
     var pidiendoUrl by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var ajustes by rememberSaveable { mutableStateOf(false) }
+    var revisarActualizacion by remember { mutableIntStateOf(0) }
     var marca by remember { mutableIntStateOf(0) } // sube al volver del reproductor: refresca progreso e historial
     LifecycleResumeEffect(Unit) { marca++; onPauseOrDispose { } }
     val elegir = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { u -> reproducir(ctx, u) } }
 
     val atras: (() -> Unit)? = when {
+        ajustes -> { { ajustes = false } }
         pestana == Pestana.LOCAL && carpeta != null -> { { carpeta = null } }
         pestana == Pestana.RED && red != null -> { { red = red!!.arriba() } }
         else -> null
     }
     BackHandler(enabled = atras != null) { atras?.invoke() }
-    AvisoActualizacion()
+    key(revisarActualizacion) { AvisoActualizacion() }
 
     Scaffold(
         containerColor = Fondo,
@@ -170,14 +173,14 @@ private fun Inicio() {
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Fondo),
                 navigationIcon = { atras?.let { IconButton(onClick = it) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Atrás") } } },
                 title = {
-                    val t = when (pestana) {
+                    val t = if (ajustes) "Ajustes e información" else when (pestana) {
                         Pestana.LOCAL -> carpeta?.nombre ?: "Carpetas"
                         Pestana.RED -> red?.titulo ?: "Red"
                     }
                     Text(t, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                 },
                 actions = {
-                    Box {
+                    if (!ajustes) Box {
                         IconButton(onClick = { menuOrden = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Ordenar") }
                         DropdownMenu(menuOrden, { menuOrden = false }) {
                             Text("Ordenar por", fontSize = 13.sp, color = TextoSec, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
@@ -192,7 +195,7 @@ private fun Inicio() {
                             )
                         }
                     }
-                    IconButton(onClick = { cuadricula = !cuadricula; prefs.edit().putBoolean("cuadricula", cuadricula).apply() }) {
+                    if (!ajustes) IconButton(onClick = { cuadricula = !cuadricula; prefs.edit().putBoolean("cuadricula", cuadricula).apply() }) {
                         Icon(if (cuadricula) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView, if (cuadricula) "Ver en lista" else "Ver en cuadrícula")
                     }
                     Box {
@@ -201,6 +204,8 @@ private fun Inicio() {
                             DropdownMenuItem({ Text("Abrir archivo…") }, { menu = false; elegir.launch(arrayOf("video/*", "audio/*")) })
                             DropdownMenuItem({ Text("Abrir URL…") }, { menu = false; pidiendoUrl = true })
                             DropdownMenuItem({ Text("Agregar equipo de red…") }, { menu = false; nuevo = true })
+                            HorizontalDivider()
+                            DropdownMenuItem({ Text("Ajustes e información") }, { menu = false; ajustes = true })
                         }
                     }
                 },
@@ -208,13 +213,14 @@ private fun Inicio() {
         },
         bottomBar = {
             NavigationBar(containerColor = Color(0xFF151518)) {
-                NavigationBarItem(pestana == Pestana.LOCAL, { pestana = Pestana.LOCAL }, { Icon(Icons.Filled.PhoneAndroid, null) }, label = { Text("Local") })
-                NavigationBarItem(pestana == Pestana.RED, { pestana = Pestana.RED }, { Icon(Icons.Filled.Lan, null) }, label = { Text("Red") })
+                NavigationBarItem(!ajustes && pestana == Pestana.LOCAL, { ajustes = false; pestana = Pestana.LOCAL }, { Icon(Icons.Filled.PhoneAndroid, null) }, label = { Text("Local") })
+                NavigationBarItem(!ajustes && pestana == Pestana.RED, { ajustes = false; pestana = Pestana.RED }, { Icon(Icons.Filled.Lan, null) }, label = { Text("Red") })
             }
         },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            when (pestana) {
+            if (ajustes) PantallaAjustes { Actualizador.olvidarOmision(ctx); revisarActualizacion++ }
+            else when (pestana) {
                 Pestana.LOCAL -> PantallaLocal(carpeta, cuadricula, orden, marca) { carpeta = it }
                 Pestana.RED -> {
                     val u = red
@@ -258,7 +264,11 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
     val pedirViejo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permiso = it }
     LifecycleResumeEffect(Unit) { permiso = Local.tienePermiso(ctx); onPauseOrDispose { } }
     LaunchedEffect(permiso, marca, recarga) {
-        if (permiso) carpetas = withContext(Dispatchers.IO) { runCatching { Local.carpetas(ctx) }.getOrDefault(emptyList()) }
+        if (permiso) carpetas = withContext(Dispatchers.IO) {
+            val conImagenes = Ajustes.mostrarImagenes(ctx)
+            runCatching { Local.carpetas(ctx) }.getOrDefault(emptyList())
+                .map { c -> if (conImagenes) c else c.copy(medios = c.medios.filter { !it.imagen }) }.filter { it.medios.isNotEmpty() }
+        }
     }
 
     if (!permiso) {
@@ -404,7 +414,8 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
                 else Smb.listar(ctx, u.servidor.host, u.share, u.ruta)
             }
             nombres = todas.filter { !it.carpeta }.map { it.nombre }
-            entradas = todas.filter { it.carpeta || esMedia(it.nombre) }
+            val conImagenes = Ajustes.mostrarImagenes(ctx)
+            entradas = todas.filter { it.carpeta || (esMedia(it.nombre) && (conImagenes || !esImagen(it.nombre))) }
         } catch (e: Exception) {
             android.util.Log.w("Reproductor", "No se pudo listar ${u.titulo}", e)
             error = generateSequence(e as Throwable) { it.cause }.last().let { it.message ?: it.javaClass.simpleName }

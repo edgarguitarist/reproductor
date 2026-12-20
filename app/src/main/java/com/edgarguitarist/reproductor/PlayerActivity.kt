@@ -264,7 +264,8 @@ class PlayerActivity : ComponentActivity() {
             }
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 val t = vista.width / 3f
-                if (e.x < t) saltar(-10_000) else if (e.x > 2 * t) saltar(10_000)
+                val ms = Ajustes.salto(this@PlayerActivity) * 1000L
+                if (e.x < t) saltar(-ms) else if (e.x > 2 * t) saltar(ms)
                 return true
             }
             override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
@@ -355,9 +356,10 @@ class PlayerActivity : ComponentActivity() {
         lifecycleScope.launch {
             val subsLista = withContext(Dispatchers.IO) { subtitulosDeLista(applicationContext, lista) }
             // Se muestra de entrada el del idioma del teléfono; si no hay, el primero (el que no tiene etiqueta).
-            val idioma = java.util.Locale.getDefault()
+            val preferidos = idiomasPreferidos(this@PlayerActivity)
             val items = lista.zip(subsLista) { u, subs ->
-                val elegido = subs.indexOfFirst { idiomaDe(it.second.etiqueta) in setOf(idioma.language, idioma.isO3Language) }.coerceAtLeast(0)
+                // Ajustes: idioma del teléfono, uno fijo, o ninguno (-1 = ningún subtítulo marcado de entrada).
+                val elegido = preferidos?.let { p -> subs.indexOfFirst { idiomaDe(it.second.etiqueta) in p }.coerceAtLeast(0) } ?: -1
                 MediaItem.Builder().setUri(u).setMediaId(u.toString())
                     .setSubtitleConfigurations(subs.mapIndexed { i, (su, sh) ->
                         MediaItem.SubtitleConfiguration.Builder(su)
