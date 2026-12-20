@@ -20,7 +20,15 @@ Reproductor de audio y video para Android, al estilo MX Player, con lo que a MX 
   toque a los lados = ±10 s, pellizcar = ajustar/llenar.
 - **Ordenar** por nombre (natural: Cap 2 antes que Cap 10), fecha, tamaño o duración. Al abrir un archivo, siguiente y
   anterior recorren la carpeta en ese orden y solo con archivos del mismo tipo (video, audio o imagen).
-- **Mover** (mantener pulsado): a otra carpeta del mismo lugar, con sus subtítulos, sin sobrescribir nunca.
+- **Selección múltiple** (mantener pulsado): seleccionar todo / desmarcar, y en lote copiar, mover, eliminar (con
+  confirmación y sus subtítulos), renombrar, compartir y marcar visto / no visto. Nunca sobrescribe.
+- **Nuevo, a medias y visto**: insignia NUEVO en lo no abierto de los últimos 7 días, «23:10 de 1:42:00» con barra en
+  lo empezado y ✓ VISTO en lo terminado; las carpetas resumen «3 nuevos · 2 a medias».
+- **Panel Vista**: modos Carpetas / Todos los archivos / Carpetas › Subcarpetas, lista o cuadrícula, ordenar por título,
+  fecha, tamaño, duración, tiempo reproducido, estado, tipo, ruta o resolución, y qué campos mostrar.
+- **Cast a Chromecast / Google TV**: el teléfono sirve el archivo (también desde SMB) y los subtítulos en WebVTT;
+  opción experimental de dejar el audio en el celular con ajuste de retraso.
+- **SMB rápido**: varios bloques de 1 MiB pedidos por adelantado al leer, y escrituras en paralelo al copiar.
 - **Copiar entre el teléfono y la PC** archivos o carpetas enteras (con subcarpetas; si la carpeta ya existe se completa
   sin sobrescribir), en las dos direcciones, en segundo plano con notificación (WorkManager). Escribe a
   `.parte` y renombra solo al terminar completo. Pestaña *Copias* con el avance y el historial.

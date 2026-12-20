@@ -924,7 +924,7 @@ private fun DialogoMover(
     nombre: String, inicio: String, raiz: String,
     listar: suspend (String) -> List<String>, crear: suspend (String) -> Unit,
     onMover: (String) -> Unit, onCerrar: () -> Unit,
-    titulo: String = "Mover «$nombre»", boton: String = "Mover aquí", sePuedeElegir: (String) -> Boolean = { true },
+    titulo: String = "Mover $nombre", boton: String = "Mover aquí", sePuedeElegir: (String) -> Boolean = { true },
 ) {
     var ruta by remember { mutableStateOf(inicio.trim('/')) }
     var recarga by remember { mutableIntStateOf(0) }
@@ -1018,7 +1018,7 @@ private fun DestinoRed(nombre: String, onElegir: (Uri) -> Unit, onCerrar: () -> 
         },
         onMover = { r -> val s = partes(r); onElegir(Smb.uri(s[0], s[1], s.drop(2).joinToString("/"))) },
         onCerrar = onCerrar,
-        titulo = "Copiar «$nombre» a la PC", boton = "Copiar aquí", sePuedeElegir = { partes(it).size >= 2 },
+        titulo = "Copiar $nombre a la PC", boton = "Copiar aquí", sePuedeElegir = { partes(it).size >= 2 },
     )
 }
 
@@ -1038,7 +1038,7 @@ private fun DestinoTelefono(nombre: String, onElegir: (Uri) -> Unit, onCerrar: (
         crear = { r -> if (!java.io.File(raiz, r).mkdirs()) error("No se pudo crear la carpeta") },
         onMover = { r -> onElegir(Uri.fromFile(java.io.File(raiz, r))) },
         onCerrar = onCerrar,
-        titulo = "Copiar «$nombre» al teléfono", boton = "Copiar aquí",
+        titulo = "Copiar $nombre al teléfono", boton = "Copiar aquí",
     )
 }
 
