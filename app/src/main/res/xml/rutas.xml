@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Lo que Reproductor comparte con el instalador de Android: el APK de la actualización. -->
+<!-- Lo que Reproductor comparte con otras apps: el APK de la actualización y los archivos del teléfono que se envían con Compartir. -->
 <paths>
     <cache-path name="actualizacion" path="actualizacion/" />
+    <external-path name="almacenamiento" path="." />
 </paths>
