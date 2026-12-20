@@ -25,8 +25,11 @@ object Historial {
         }).toString()).apply()
     }
 
-    fun quitar(ctx: Context, uri: Uri) {
-        val lista = leer(ctx).filter { it.uri != uri }
+    fun renombrar(ctx: Context, viejo: Uri, nuevo: Uri) = guardar(ctx, leer(ctx).map { if (it.uri == viejo) it.copy(uri = nuevo) else it })
+
+    fun quitar(ctx: Context, uri: Uri) = guardar(ctx, leer(ctx).filter { it.uri != uri })
+
+    private fun guardar(ctx: Context, lista: List<Visto>) {
         prefs(ctx).edit().putString("lista", JSONArray(lista.map {
             JSONObject().put("uri", it.uri.toString()).put("nombre", it.nombre)
         }).toString()).apply()

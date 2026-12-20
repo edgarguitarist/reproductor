@@ -99,6 +99,21 @@ class PlayerActivity : ComponentActivity() {
                 if (size.width == 0 || size.height == 0) return
                 requestedOrientation = if (size.height > size.width) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
+            // Al pasar de un archivo a otro de la lista: guardar dónde quedó el anterior y retomar el nuevo.
+            override fun onPositionDiscontinuity(viejo: Player.PositionInfo, nuevo: Player.PositionInfo, razon: Int) {
+                if (viejo.mediaItemIndex == nuevo.mediaItemIndex) return
+                viejo.mediaItem?.mediaId?.let { id ->
+                    posiciones.edit().apply {
+                        if (razon == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) remove(id) else putLong(id, viejo.positionMs)
+                    }.apply()
+                }
+                val u = nuevo.mediaItem?.mediaId?.let(Uri::parse) ?: return
+                actual = u
+                titulo.text = nombre(u)
+                Historial.anotar(this@PlayerActivity, u)
+                val guardada = posiciones.getLong(u.toString(), 0)
+                if (guardada > 0 && nuevo.positionMs < 1000) player.seekTo(guardada)
+            }
             override fun onPlayerError(error: PlaybackException) {
                 val causa = generateSequence(error as Throwable) { it.cause }.last().message
                 Toast.makeText(this@PlayerActivity, "No se pudo reproducir: ${causa ?: error.errorCodeName}", Toast.LENGTH_LONG).show()
@@ -121,7 +136,7 @@ class PlayerActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        cargar(intent.data)
+        cargar(intent)
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -321,36 +336,47 @@ class PlayerActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         guardarPosicion()
-        cargar(intent.data)
+        cargar(intent)
     }
 
-    private fun cargar(uri: Uri?) {
-        if (uri == null) return finish()
+    private fun nombre(uri: Uri) = Uri.decode(uri.lastPathSegment ?: "").substringAfterLast('/').let { n ->
+        if (n.lastIndexOf('.') > 0) n.substringBeforeLast('.') else n
+    }
+
+    /**
+     * data = lo elegido; extra "lista" = toda la carpeta en el orden de la pantalla. Así "siguiente" (a mano o al
+     * terminar) es el que sigue en ese orden.
+     */
+    private fun cargar(intent: Intent) {
+        val uri = intent.data ?: return finish()
+        val lista = intent.getStringArrayListExtra("lista")?.map(Uri::parse)?.takeIf { uri in it } ?: listOf(uri)
         actual = uri
-        titulo.text = (uri.lastPathSegment ?: "").substringAfterLast('/').let { n -> if (n.lastIndexOf('.') > 0) n.substringBeforeLast('.') else n }
+        titulo.text = nombre(uri)
         lifecycleScope.launch {
-            val subs = withContext(Dispatchers.IO) {
-                runCatching { subtitulosJunto(applicationContext, uri) }.getOrDefault(emptyList())
-            }
+            val subsLista = withContext(Dispatchers.IO) { subtitulosDeLista(applicationContext, lista) }
             // Se muestra de entrada el del idioma del teléfono; si no hay, el primero (el que no tiene etiqueta).
             val idioma = java.util.Locale.getDefault()
-            val elegido = subs.indexOfFirst { idiomaDe(it.second.etiqueta) in setOf(idioma.language, idioma.isO3Language) }.coerceAtLeast(0)
-            val item = MediaItem.Builder().setUri(uri)
-                .setSubtitleConfigurations(subs.mapIndexed { i, (u, s) ->
-                    MediaItem.SubtitleConfiguration.Builder(u)
-                        .setMimeType(when (s.formato) {
-                            "ass", "ssa" -> MimeTypes.TEXT_SSA
-                            "vtt" -> MimeTypes.TEXT_VTT
-                            else -> MimeTypes.APPLICATION_SUBRIP
-                        })
-                        .setLabel(s.etiqueta ?: "Subtítulo")
-                        .setLanguage(idiomaDe(s.etiqueta))
-                        .setSelectionFlags(if (i == elegido) C.SELECTION_FLAG_DEFAULT else 0)
-                        .build()
-                })
-                .build()
+            val items = lista.zip(subsLista) { u, subs ->
+                val elegido = subs.indexOfFirst { idiomaDe(it.second.etiqueta) in setOf(idioma.language, idioma.isO3Language) }.coerceAtLeast(0)
+                MediaItem.Builder().setUri(u).setMediaId(u.toString())
+                    .setSubtitleConfigurations(subs.mapIndexed { i, (su, sh) ->
+                        MediaItem.SubtitleConfiguration.Builder(su)
+                            .setMimeType(when (sh.formato) {
+                                "ass", "ssa" -> MimeTypes.TEXT_SSA
+                                "vtt" -> MimeTypes.TEXT_VTT
+                                else -> MimeTypes.APPLICATION_SUBRIP
+                            })
+                            .setLabel(sh.etiqueta ?: "Subtítulo")
+                            .setLanguage(idiomaDe(sh.etiqueta))
+                            .setSelectionFlags(if (i == elegido) C.SELECTION_FLAG_DEFAULT else 0)
+                            .build()
+                    })
+                    .build()
+            }
+            val inicio = lista.indexOf(uri)
+            val subs = subsLista[inicio]
             if (subs.isNotEmpty()) Toast.makeText(this@PlayerActivity, "Subtítulos: ${subs.joinToString { it.second.archivo }}", Toast.LENGTH_SHORT).show()
-            player.setMediaItem(item, posiciones.getLong(uri.toString(), 0))
+            player.setMediaItems(items, inicio, posiciones.getLong(uri.toString(), 0))
             player.prepare()
             player.play()
         }

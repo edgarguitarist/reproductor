@@ -53,13 +53,30 @@ object Miniaturas {
             val f = File(uri.path!!)
             val video = esVideo(f.name)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching {
-                if (video) ThumbnailUtils.createVideoThumbnail(f, Size(ANCHO, ALTO), null)
+                if (esImagen(f.name)) ThumbnailUtils.createImageThumbnail(f, Size(ANCHO, ANCHO), null)
+                else if (video) ThumbnailUtils.createVideoThumbnail(f, Size(ANCHO, ALTO), null)
                 else ThumbnailUtils.createAudioThumbnail(f, Size(ANCHO, ALTO), null)
             }.getOrNull()
+            else if (esImagen(f.name)) escalada(f.readBytes())
             else @Suppress("DEPRECATION") if (video) ThumbnailUtils.createVideoThumbnail(f.path, android.provider.MediaStore.Video.Thumbnails.MINI_KIND) else null
         }
         "smb" -> deRed(ctx, uri, clave)
         else -> null
+    }
+
+    /** Decodifica una imagen reducida (sin cargar la foto entera en memoria). */
+    private fun escalada(bytes: ByteArray): Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        var s = 1
+        while (o.outWidth / (s * 2) >= ANCHO && o.outHeight / (s * 2) >= ANCHO) s *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })
+            ?: runCatching { // HEIC/AVIF: BitmapFactory no siempre puede; ImageDecoder sí
+                android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { d, info, _ ->
+                    val f = maxOf(1, minOf(info.size.width, info.size.height) / ANCHO)
+                    d.setTargetSize(info.size.width / f, info.size.height / f)
+                }
+            }.getOrNull()
     }
 
     private fun deRed(ctx: Context, uri: Uri, clave: String): Bitmap? {
@@ -67,6 +84,17 @@ object Miniaturas {
         Smb.abrirArchivo(share, ruta).use { f ->
             val tam = f.fileInformation.standardInformation.endOfFile
             val max = share.treeConnect.session.connection.negotiatedProtocol.maxReadSize
+            if (esImagen(ruta)) {
+                if (tam > 60L shl 20) return null // una imagen de más de 60 MB no se baja entera solo para la miniatura
+                val b = ByteArray(tam.toInt())
+                var leido = 0
+                while (leido < b.size) {
+                    val n = f.read(b, leido.toLong(), leido, minOf(b.size - leido, max))
+                    if (n <= 0) break
+                    leido += n
+                }
+                return escalada(b)
+            }
             val r = MediaMetadataRetriever()
             try {
                 r.setDataSource(object : MediaDataSource() {

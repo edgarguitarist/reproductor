@@ -41,6 +41,13 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.ArrowUpward
+import android.widget.Toast
+import kotlinx.coroutines.launch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -82,9 +89,24 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-fun reproducir(ctx: Context, uri: Uri) {
+/** [lista]: la carpeta en el orden de la pantalla; el reproductor sigue ese orden al pasar al siguiente. */
+fun reproducir(ctx: Context, uri: Uri, lista: List<Uri> = listOf(uri)) {
     Historial.anotar(ctx, uri)
-    ctx.startActivity(Intent(ctx, PlayerActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    ctx.startActivity(
+        Intent(ctx, PlayerActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .putStringArrayListExtra("lista", ArrayList(lista.map(Uri::toString)))
+    )
+}
+
+private fun nombreDe(uri: Uri) = Uri.decode(uri.lastPathSegment ?: "").substringAfterLast('/')
+
+/** Abre lo elegido con lo que corresponde: imágenes al visor, audio y video al reproductor; cada uno con su lista. */
+private fun abrir(ctx: Context, elegido: Uri, carpeta: List<Uri>) {
+    if (esImagen(nombreDe(elegido))) ctx.startActivity(
+        Intent(ctx, VisorActivity::class.java).setData(elegido)
+            .putStringArrayListExtra("lista", ArrayList(carpeta.filter { esImagen(nombreDe(it)) }.map(Uri::toString)))
+    )
+    else reproducir(ctx, elegido, carpeta.filter { esReproducible(nombreDe(it)) })
 }
 
 private fun legible(bytes: Long): String = when {
@@ -119,6 +141,9 @@ private fun Inicio() {
     val prefs = remember { ctx.getSharedPreferences("vista", Context.MODE_PRIVATE) }
     var pestana by rememberSaveable { mutableStateOf(Pestana.LOCAL) }
     var cuadricula by remember { mutableStateOf(prefs.getBoolean("cuadricula", false)) }
+    var orden by remember { mutableStateOf(Orden(Criterio.entries[prefs.getInt("orden", 0)], prefs.getBoolean("orden_desc", false))) }
+    val ordenar = { o: Orden -> orden = o; prefs.edit().putInt("orden", o.criterio.ordinal).putBoolean("orden_desc", o.descendente).apply() }
+    var menuOrden by remember { mutableStateOf(false) }
     var carpeta by remember { mutableStateOf<CarpetaLocal?>(null) }
     var red by remember { mutableStateOf<UbicacionRed?>(null) }
     var servidores by remember { mutableStateOf(Servidores.leer(ctx)) }
@@ -152,6 +177,21 @@ private fun Inicio() {
                     Text(t, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                 },
                 actions = {
+                    Box {
+                        IconButton(onClick = { menuOrden = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Ordenar") }
+                        DropdownMenu(menuOrden, { menuOrden = false }) {
+                            Text("Ordenar por", fontSize = 13.sp, color = TextoSec, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                            for (c in Criterio.entries) DropdownMenuItem(
+                                { Text(c.texto) }, { ordenar(orden.copy(criterio = c)); menuOrden = false },
+                                leadingIcon = { if (orden.criterio == c) Icon(Icons.Filled.Check, null, tint = Naranja) else Spacer(Modifier.size(24.dp)) },
+                            )
+                            HorizontalDivider()
+                            for ((desc, texto) in listOf(false to "Ascendente", true to "Descendente")) DropdownMenuItem(
+                                { Text(texto) }, { ordenar(orden.copy(descendente = desc)); menuOrden = false },
+                                leadingIcon = { if (orden.descendente == desc) Icon(Icons.Filled.Check, null, tint = Naranja) else Spacer(Modifier.size(24.dp)) },
+                            )
+                        }
+                    }
                     IconButton(onClick = { cuadricula = !cuadricula; prefs.edit().putBoolean("cuadricula", cuadricula).apply() }) {
                         Icon(if (cuadricula) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView, if (cuadricula) "Ver en lista" else "Ver en cuadrícula")
                     }
@@ -175,11 +215,11 @@ private fun Inicio() {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (pestana) {
-                Pestana.LOCAL -> PantallaLocal(carpeta, cuadricula, marca) { carpeta = it }
+                Pestana.LOCAL -> PantallaLocal(carpeta, cuadricula, orden, marca) { carpeta = it }
                 Pestana.RED -> {
                     val u = red
                     if (u == null) Equipos(servidores, onAbrir = { red = UbicacionRed(it, it.share, "") }, onEditar = { editando = it }, onNuevo = { nuevo = true })
-                    else Navegador(u, cuadricula, marca) { red = it }
+                    else Navegador(u, cuadricula, orden, marca) { red = it }
                 }
             }
         }
@@ -208,13 +248,15 @@ private fun Inicio() {
 // ---------- Local ----------
 
 @Composable
-private fun PantallaLocal(carpeta: CarpetaLocal?, cuadricula: Boolean, marca: Int, onCarpeta: (CarpetaLocal?) -> Unit) {
+private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, orden: Orden, marca: Int, onCarpeta: (CarpetaLocal?) -> Unit) {
     val ctx = LocalContext.current
     var permiso by remember { mutableStateOf(Local.tienePermiso(ctx)) }
     var carpetas by remember { mutableStateOf<List<CarpetaLocal>?>(null) }
+    var recarga by remember { mutableIntStateOf(0) }
+    var moviendo by remember { mutableStateOf<Medio?>(null) }
     val pedirViejo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permiso = it }
     LifecycleResumeEffect(Unit) { permiso = Local.tienePermiso(ctx); onPauseOrDispose { } }
-    LaunchedEffect(permiso, marca) {
+    LaunchedEffect(permiso, marca, recarga) {
         if (permiso) carpetas = withContext(Dispatchers.IO) { runCatching { Local.carpetas(ctx) }.getOrDefault(emptyList()) }
     }
 
@@ -232,20 +274,21 @@ private fun PantallaLocal(carpeta: CarpetaLocal?, cuadricula: Boolean, marca: In
         return
     }
 
-    val lista = carpetas
+    val lista = carpetas?.ordenadoPor(orden, { it.nombre }, { it.modificado }, { it.tamano }, { it.duracion })
     val historial = remember(marca) { Historial.leer(ctx) }
     if (lista == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
+    // Tras mover o volver del reproductor la lista se recarga: se busca la misma carpeta con sus datos nuevos.
+    val carpeta = carpetaElegida?.let { e -> lista.find { it.ruta == e.ruta } ?: e.copy(medios = emptyList()) }
 
     if (carpeta == null) {
         Rejilla(cuadricula) {
             if (historial.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { SeguirViendo(historial, marca) }
-            if (lista.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("No hay videos ni audios en el teléfono.", color = TextoSec, modifier = Modifier.padding(16.dp)) }
+            if (lista.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("No hay videos, audios ni imágenes en el teléfono.", color = TextoSec, modifier = Modifier.padding(16.dp)) }
             val repetidos = lista.groupBy { it.nombre.lowercase() }.filterValues { it.size > 1 }.keys
             items(lista, key = { it.ruta }) { c ->
-                val n = c.medios.count(Medio::video)
                 // Dos "Camera" (DCIM y otra app): se dice de qué carpeta cuelga cada una.
                 val padre = if (c.nombre.lowercase() in repetidos) c.ruta.substringBeforeLast('/').substringAfterLast('/') + " · " else ""
-                val detalle = padre + (if (n > 0) "$n video${if (n == 1) "" else "s"}" else "${c.medios.size} audio${if (c.medios.size == 1) "" else "s"}") + " · " + legible(c.tamano)
+                val detalle = padre + contar(c.medios) + " · " + legible(c.tamano)
                 FilaCarpeta(c.nombre, detalle, cuadricula) { onCarpeta(c) }
             }
         }
@@ -253,12 +296,50 @@ private fun PantallaLocal(carpeta: CarpetaLocal?, cuadricula: Boolean, marca: In
         val nombres by produceState(emptyList<String>(), carpeta.ruta) {
             value = withContext(Dispatchers.IO) { java.io.File(carpeta.ruta).list()?.toList().orEmpty() }
         }
+        val medios = carpeta.medios.ordenadoPor(orden, { it.nombre }, { it.modificado }, { it.tamano }, { it.duracion })
+        val uris = medios.map { it.uri }
+        if (medios.isEmpty()) Text("La carpeta quedó vacía.", color = TextoSec, modifier = Modifier.padding(16.dp))
         Rejilla(cuadricula) {
-            items(carpeta.medios, key = { it.ruta }) { m ->
-                FilaArchivo(m.nombre, legible(m.tamano), m.uri, m.video, m.duracion, formatosSubtitulos(m.nombre, nombres), cuadricula, marca) { reproducir(ctx, m.uri) }
+            items(medios, key = { it.ruta }) { m ->
+                FilaArchivo(
+                    m.nombre, legible(m.tamano), m.uri, m.video, m.duracion, formatosSubtitulos(m.nombre, nombres), cuadricula, marca,
+                    onLongClick = { moviendo = m },
+                ) { abrir(ctx, m.uri, uris) }
             }
         }
     }
+
+    moviendo?.let { m ->
+        val raiz = remember { android.os.Environment.getExternalStorageDirectory() }
+        val alcance = rememberCoroutineScope()
+        DialogoMover(
+            nombre = m.nombre,
+            inicio = java.io.File(m.ruta).parentFile!!.relativeTo(raiz).path.replace('\\', '/'),
+            raiz = "Teléfono",
+            listar = { r -> java.io.File(raiz, r).listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.map { it.name }.orEmpty().sortedWith(::compararNatural) },
+            crear = { r -> if (!java.io.File(raiz, r).mkdirs()) error("No se pudo crear la carpeta") },
+            onMover = { r ->
+                moviendo = null
+                alcance.launch {
+                    val error = withContext(Dispatchers.IO) { Mover.local(ctx, java.io.File(m.ruta), java.io.File(raiz, r)) }
+                    Toast.makeText(ctx, error ?: "Movido a ${r.ifEmpty { "Teléfono" }}", Toast.LENGTH_LONG).show()
+                    recarga++
+                }
+            },
+            onCerrar = { moviendo = null },
+        )
+    }
+}
+
+private fun contar(medios: List<Medio>): String {
+    val v = medios.count { it.video }
+    val i = medios.count { it.imagen }
+    val a = medios.size - v - i
+    return listOfNotNull(
+        v.takeIf { it > 0 }?.let { "$it video${if (it == 1) "" else "s"}" },
+        a.takeIf { it > 0 }?.let { "$it audio${if (it == 1) "" else "s"}" },
+        i.takeIf { it > 0 }?.let { "$it imagen${if (it == 1) "" else "es"}" },
+    ).joinToString(" · ")
 }
 
 @Composable
@@ -306,12 +387,13 @@ private fun Equipo(icono: ImageVector, fondo: Color, tinte: Color, nombre: Strin
 }
 
 @Composable
-private fun Navegador(u: UbicacionRed, cuadricula: Boolean, marca: Int, onIr: (UbicacionRed?) -> Unit) {
+private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca: Int, onIr: (UbicacionRed?) -> Unit) {
     val ctx = LocalContext.current
     var entradas by remember { mutableStateOf<List<Entrada>?>(null) }
     var nombres by remember { mutableStateOf(emptyList<String>()) } // todo el directorio, para ver qué subtítulos hay
     var error by remember { mutableStateOf<String?>(null) }
     var intento by remember { mutableIntStateOf(0) }
+    var moviendo by remember { mutableStateOf<Entrada?>(null) }
 
     LaunchedEffect(u, intento) {
         entradas = null; error = null
@@ -328,7 +410,12 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, marca: Int, onIr: (U
         }
     }
 
-    val lista = entradas
+    val lista = entradas?.let { todas ->
+        val (dirs, archivos) = todas.partition { it.carpeta }
+        dirs.ordenadoPor(orden, { it.nombre }, { it.modificado }, { 0L }, { 0L }) +
+            archivos.ordenadoPor(orden, { it.nombre }, { it.modificado }, { it.tamano }, { Miniaturas.duracion(ctx, u.uri(it.nombre).toString()) })
+    }
+    val uris = lista.orEmpty().filter { !it.carpeta }.map { u.uri(it.nombre) }
     when {
         error != null -> Column(Modifier.padding(16.dp)) {
             Text("No se pudo abrir: $error", color = MaterialTheme.colorScheme.error)
@@ -336,7 +423,7 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, marca: Int, onIr: (U
         }
         lista == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         lista.isEmpty() -> Text(
-            if (u.share.isEmpty()) "El equipo no comparte ninguna carpeta." else "No hay carpetas ni archivos de audio o video.",
+            if (u.share.isEmpty()) "El equipo no comparte ninguna carpeta." else "No hay carpetas ni archivos de audio, video o imagen.",
             color = TextoSec, modifier = Modifier.padding(16.dp),
         )
         else -> Rejilla(cuadricula) {
@@ -344,10 +431,34 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, marca: Int, onIr: (U
                 if (e.carpeta) FilaCarpeta(e.nombre, null, cuadricula) { onIr(u.entrar(e.nombre)) }
                 else {
                     val uri = u.uri(e.nombre)
-                    FilaArchivo(e.nombre, legible(e.tamano), uri, esVideo(e.nombre), 0, formatosSubtitulos(e.nombre, nombres), cuadricula, marca) { reproducir(ctx, uri) }
+                    FilaArchivo(
+                        e.nombre, legible(e.tamano), uri, esVideo(e.nombre), 0, formatosSubtitulos(e.nombre, nombres), cuadricula, marca,
+                        onLongClick = { moviendo = e },
+                    ) { abrir(ctx, uri, uris) }
                 }
             }
         }
+    }
+
+    moviendo?.let { e ->
+        val alcance = rememberCoroutineScope()
+        val host = u.servidor.host
+        DialogoMover(
+            nombre = e.nombre,
+            inicio = u.ruta,
+            raiz = u.share,
+            listar = { r -> Smb.listar(ctx, host, u.share, r).filter { it.carpeta }.map { it.nombre }.sortedWith(::compararNatural) },
+            crear = { r -> Smb.disco(ctx, host, u.share).mkdir(r.replace('/', '\\')) },
+            onMover = { r ->
+                moviendo = null
+                alcance.launch {
+                    val error = withContext(Dispatchers.IO) { runCatching { Mover.red(ctx, u.uri(e.nombre), r) }.getOrElse { it.message ?: "error" } }
+                    Toast.makeText(ctx, error ?: "Movido a ${r.ifEmpty { u.share }}", Toast.LENGTH_LONG).show()
+                    intento++
+                }
+            },
+            onCerrar = { moviendo = null },
+        )
     }
 }
 
@@ -389,15 +500,19 @@ private fun FilaCarpeta(nombre: String, detalle: String?, cuadricula: Boolean, o
 }
 
 @Composable
-private fun FilaArchivo(nombre: String, detalle: String, uri: Uri, video: Boolean, duracion: Long, subs: List<String>, cuadricula: Boolean, marca: Int, onClick: () -> Unit) {
+private fun FilaArchivo(
+    nombre: String, detalle: String, uri: Uri, video: Boolean, duracion: Long, subs: List<String>, cuadricula: Boolean, marca: Int,
+    onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
+) {
+    val toque = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
     if (cuadricula) {
-        Column(Modifier.clip(RoundedCornerShape(10.dp)).combinedClickableSimple(onClick)) {
+        Column(Modifier.clip(RoundedCornerShape(10.dp)).then(toque)) {
             Portada(uri, video, Modifier.fillMaxWidth().aspectRatio(16f / 9), duracion, marca, subs)
             Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
             Text(detalle, fontSize = 12.sp, color = TextoSec)
         }
     } else {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickableSimple(onClick).padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).then(toque).padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Portada(uri, video, Modifier.width(132.dp).aspectRatio(16f / 9), duracion, marca, subs)
             Column(Modifier.padding(start = 14.dp)) {
                 Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
@@ -422,7 +537,7 @@ private fun Portada(uri: Uri, video: Boolean, modifier: Modifier, duracionConoci
     Box(modifier.clip(RoundedCornerShape(8.dp)).background(Tarjeta)) {
         val img = imagen
         if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Icon(if (video) Icons.Filled.Movie else Icons.Filled.MusicNote, null, Modifier.size(32.dp).align(Alignment.Center), tint = TextoSec)
+        else Icon(if (esImagen(nombreDe(uri))) Icons.Filled.Image else if (video) Icons.Filled.Movie else Icons.Filled.MusicNote, null, Modifier.size(32.dp).align(Alignment.Center), tint = TextoSec)
         // Formatos de subtítulo junto al video: "SRT", "SRT·ASS".
         if (subs.isNotEmpty()) Text(
             subs.joinToString("·"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.Black,
@@ -468,4 +583,72 @@ private fun DialogoServidor(inicial: Servidor?, onGuardar: (Servidor) -> Unit, o
         },
         dismissButton = { onBorrar?.let { TextButton(onClick = it) { Text("Borrar") } } },
     )
+}
+
+/** Elegir la carpeta destino dentro del mismo lugar. Las rutas son relativas a la raíz, con "/". */
+@Composable
+private fun DialogoMover(
+    nombre: String, inicio: String, raiz: String,
+    listar: suspend (String) -> List<String>, crear: suspend (String) -> Unit,
+    onMover: (String) -> Unit, onCerrar: () -> Unit,
+) {
+    var ruta by remember { mutableStateOf(inicio.trim('/')) }
+    var recarga by remember { mutableIntStateOf(0) }
+    var nueva by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val alcance = rememberCoroutineScope()
+    val hijas by produceState<List<String>?>(null, ruta, recarga) {
+        value = null
+        value = withContext(Dispatchers.IO) { runCatching { listar(ruta) }.onFailure { error = it.message }.getOrDefault(emptyList()) }
+    }
+    fun hija(n: String) = if (ruta.isEmpty()) n else "$ruta/$n"
+    AlertDialog(
+        onDismissRequest = onCerrar,
+        title = { Text("Mover «$nombre»", maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 18.sp) },
+        text = {
+            Column {
+                Text(listOf(raiz, ruta).filter { it.isNotEmpty() }.joinToString("/"), color = Naranja, fontSize = 13.sp, maxLines = 2)
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.heightIn(max = 340.dp)) {
+                    if (ruta.isNotEmpty()) FilaDestino(Icons.Filled.ArrowUpward, "Subir") { ruta = ruta.substringBeforeLast('/', "") }
+                    val l = hijas
+                    if (l == null) CircularProgressIndicator(Modifier.padding(12.dp))
+                    else androidx.compose.foundation.lazy.LazyColumn {
+                        items(l) { n -> FilaDestino(Icons.Filled.Folder, n) { ruta = hija(n) } }
+                    }
+                }
+                FilaDestino(Icons.Filled.CreateNewFolder, "Nueva carpeta aquí") { nueva = "" }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onMover(ruta) }) { Text("Mover aquí") } },
+        dismissButton = { TextButton(onClick = onCerrar) { Text("Cancelar") } },
+    )
+    nueva?.let { n ->
+        AlertDialog(
+            onDismissRequest = { nueva = null },
+            title = { Text("Nueva carpeta") },
+            text = { OutlinedTextField(n, { nueva = it }, singleLine = true, label = { Text("Nombre") }) },
+            confirmButton = {
+                TextButton(enabled = n.isNotBlank() && n.none { it in "\\/:*?\"<>|" }, onClick = {
+                    val r = hija(n.trim())
+                    nueva = null
+                    alcance.launch {
+                        runCatching { withContext(Dispatchers.IO) { crear(r) } }
+                            .onSuccess { ruta = r; error = null }.onFailure { error = "No se pudo crear: ${it.message}" }
+                        recarga++
+                    }
+                }) { Text("Crear") }
+            },
+            dismissButton = { TextButton(onClick = { nueva = null }) { Text("Cancelar") } },
+        )
+    }
+}
+
+@Composable
+private fun FilaDestino(icono: ImageVector, texto: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).combinedClickable(onClick = onClick).padding(vertical = 10.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icono, null, tint = Naranja)
+        Text(texto, Modifier.padding(start = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }

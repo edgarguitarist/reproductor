@@ -19,14 +19,22 @@ import java.util.EnumSet
 import java.util.concurrent.TimeUnit
 
 /** Entrada de un directorio remoto. */
-data class Entrada(val nombre: String, val carpeta: Boolean, val tamano: Long)
+data class Entrada(val nombre: String, val carpeta: Boolean, val tamano: Long, val modificado: Long = 0)
 
 val EXTENSIONES_MEDIA = setOf(
     "mp4", "mkv", "avi", "mov", "webm", "m4v", "ts", "m2ts", "wmv", "flv", "3gp", "mpg", "mpeg",
     "mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "wma",
 )
 
-fun esMedia(nombre: String) = nombre.substringAfterLast('.', "").lowercase() in EXTENSIONES_MEDIA
+val EXTENSIONES_IMAGEN = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif", "bmp", "ico", "dng")
+
+fun esImagen(nombre: String) = nombre.substringAfterLast('.', "").lowercase() in EXTENSIONES_IMAGEN
+
+/** Lo que la app muestra en las carpetas: audio, video e imágenes. */
+fun esMedia(nombre: String) = nombre.substringAfterLast('.', "").lowercase().let { it in EXTENSIONES_MEDIA || it in EXTENSIONES_IMAGEN }
+
+/** Audio o video: lo que va al reproductor (las imágenes van al visor). */
+fun esReproducible(nombre: String) = nombre.substringAfterLast('.', "").lowercase() in EXTENSIONES_MEDIA
 
 /**
  * Acceso SMB2/3 con smbj. Las URIs son `smb://host/share/ruta/al/archivo`; las credenciales no viajan en la URI,
@@ -88,7 +96,7 @@ object Smb {
         disco(ctx, host, share).list(ruta.replace('/', '\\'))
             .filter { it.fileName != "." && it.fileName != ".." && !it.fileName.startsWith(".") }
             .map {
-                Entrada(it.fileName, it.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L, it.endOfFile)
+                Entrada(it.fileName, it.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L, it.endOfFile, it.lastWriteTime.toEpochMillis())
             }
             .sortedWith(compareBy({ !it.carpeta }, { it.nombre.lowercase() }))
 
