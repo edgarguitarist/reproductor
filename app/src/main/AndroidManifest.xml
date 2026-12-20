@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Cast: la IP Wi-Fi del teléfono para el servidor local. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Para instalar las actualizaciones que se bajan de GitHub. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Videos del telÃ©fono y sus .srt (que no son "medios" para Android): acceso a todos los archivos, como MX Player. -->
@@ -22,6 +24,10 @@
         android:usesCleartextTraffic="true"
         android:requestLegacyExternalStorage="true"
         android:theme="@style/Tema.Reproductor">
+
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="com.edgarguitarist.reproductor.CastOpciones" />
 
         <activity
             android:name=".MainActivity"
