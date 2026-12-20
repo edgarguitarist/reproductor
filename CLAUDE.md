@@ -11,7 +11,7 @@ Qué hace y cómo está armada: `README.md`.
 ## Publicar una versión
 
 Todo va a `edgarguitarist/reproductor` (público): el código y los releases, de donde lee el actualizador de la app.
-`gh` con la cuenta `edgarguitarist`. (`reproductor-releases` está archivado: solo sirvió de puente para la 0.1.0.)
+`gh` con la cuenta `edgarguitarist`.
 
 1. Subir `versionCode` y `versionName` en `app/build.gradle.kts`.
 2. `./gradlew testDebugUnitTest assembleRelease` y comprobar que la firma es la de Lince
