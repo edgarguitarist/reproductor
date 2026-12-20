@@ -74,6 +74,11 @@ object Mover {
             for ((k, valor) in p.all) if (esDe(k, v, carpeta) && valor is Long) ed.remove(k).putLong(n + k.substring(v.length), valor)
             ed.apply()
         }
+        val vistos = ctx.getSharedPreferences("vistos", Context.MODE_PRIVATE)
+        val edv = vistos.edit()
+        for ((k, valor) in vistos.all) for (pre in listOf("d:", "v:"))
+            if (k.startsWith(pre) && esDe(k.substring(2), v, carpeta) && valor is Long) edv.remove(k).putLong(pre + n + k.substring(2 + v.length), valor)
+        edv.apply()
         for (h in Historial.leer(ctx)) if (esDe(h.uri.toString(), v, carpeta)) Historial.renombrar(ctx, h.uri, Uri.parse(n + h.uri.toString().substring(v.length)))
     }
 
@@ -86,6 +91,10 @@ object Mover {
             for (k in p.all.keys) if (esDe(k, v, carpeta)) ed.remove(k)
             ed.apply()
         }
+        val vistos = ctx.getSharedPreferences("vistos", Context.MODE_PRIVATE)
+        val edv = vistos.edit()
+        for (k in vistos.all.keys) if ((k.startsWith("d:") || k.startsWith("v:")) && esDe(k.substring(2), v, carpeta)) edv.remove(k)
+        edv.apply()
         for (h in Historial.leer(ctx)) if (esDe(h.uri.toString(), v, carpeta)) Historial.quitar(ctx, h.uri)
     }
 

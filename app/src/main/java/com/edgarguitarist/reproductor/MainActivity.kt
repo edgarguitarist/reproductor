@@ -148,7 +148,7 @@ private data class UbicacionRed(val servidor: Servidor, val share: String, val r
 private enum class Pestana { LOCAL, RED, TRANSFERENCIAS, AJUSTES, ACERCA }
 
 /** Acciones de la barra de selección; la pantalla que lista los archivos las ejecuta. */
-private enum class Cmd { TODO, COPIAR, MOVER, ELIMINAR, RENOMBRAR, COMPARTIR }
+private enum class Cmd { TODO, COPIAR, MOVER, ELIMINAR, RENOMBRAR, COMPARTIR, VISTO, NO_VISTO }
 
 /** Selección compartida entre la barra superior y la pantalla de archivos. Las claves son la ruta (local) o el nombre (red). */
 private class Sel(val marcados: Set<String>, val cambiar: (Set<String>) -> Unit, val cmd: Cmd?, val hecho: () -> Unit, val total: (Int) -> Unit) {
@@ -244,6 +244,8 @@ private fun Inicio() {
                                 item("Eliminar", Cmd.ELIMINAR)
                                 if (seleccion.size == 1) item("Renombrar…", Cmd.RENOMBRAR)
                                 if (pestana == Pestana.LOCAL && carpeta != null) item("Compartir", Cmd.COMPARTIR)
+                                item("Marcar como visto", Cmd.VISTO)
+                                item("Marcar como no visto", Cmd.NO_VISTO)
                             }
                         }
                         return@TopAppBar
@@ -340,6 +342,7 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
     var recarga by remember { mutableIntStateOf(0) }
     var dialogo by remember { mutableStateOf<Cmd?>(null) }
     var objetivo by remember { mutableStateOf(emptyList<ItemLocal>()) }
+    var refrescoVistos by remember { mutableIntStateOf(0) }
     var aviso by remember { mutableStateOf<String?>(null) }
     val pedirNotificaciones = rememberPedirNotificaciones()
     val alcance = rememberCoroutineScope() // con la pantalla, no con el diálogo: cerrarlo no debe cancelar el refresco
@@ -381,7 +384,15 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
         val elegidos = items.filter { it.ruta in sel.marcados }
         if (elegidos.isEmpty()) return@LaunchedEffect
         if (c == Cmd.COMPARTIR) compartir(ctx, elegidos.filter { !it.carpeta }.map { java.io.File(it.ruta) })
-        else { objetivo = elegidos; dialogo = c }
+        else if (c == Cmd.VISTO || c == Cmd.NO_VISTO) {
+            // En la lista de carpetas se marca todo lo reproducible de adentro.
+            val uris = elegidos.flatMap { e ->
+                if (!e.carpeta) listOf(Uri.fromFile(java.io.File(e.ruta)))
+                else lista.find { it.ruta == e.ruta }?.medios.orEmpty().filter { !it.imagen }.map { it.uri }
+            }
+            uris.forEach { Vistos.marcar(ctx, it, c == Cmd.VISTO) }
+            sel.cambiar(emptySet()); refrescoVistos++
+        } else { objetivo = elegidos; dialogo = c }
     }
 
     if (carpeta == null) {
@@ -392,7 +403,8 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
             items(lista, key = { it.ruta }) { c ->
                 // Dos "Camera" (DCIM y otra app): se dice de qué carpeta cuelga cada una.
                 val padre = if (c.nombre.lowercase() in repetidos) c.ruta.substringBeforeLast('/').substringAfterLast('/') + " · " else ""
-                val detalle = padre + contar(c.medios) + " · " + legible(c.tamano)
+                val resumen = remember(c.ruta, marca, refrescoVistos) { resumenCarpeta(ctx, c.medios.filter { !it.imagen }.map { it.uri to it.modificado }) }
+                val detalle = padre + contar(c.medios) + " · " + legible(c.tamano) + (resumen?.let { " · $it" } ?: "")
                 FilaCarpeta(c.nombre, detalle, cuadricula, c.ruta in sel.marcados, onLongClick = { sel.alternar(c.ruta) }) { if (sel.activa) sel.alternar(c.ruta) else onCarpeta(c) }
             }
         }
@@ -406,8 +418,8 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
         Rejilla(cuadricula) {
             items(medios, key = { it.ruta }) { m ->
                 FilaArchivo(
-                    m.nombre, legible(m.tamano), m.uri, m.video, m.duracion, formatosSubtitulos(m.nombre, nombres), cuadricula, marca,
-                    version = "${m.tamano}-${m.modificado}", seleccionado = m.ruta in sel.marcados, onLongClick = { sel.alternar(m.ruta) },
+                    m.nombre, legible(m.tamano), m.uri, m.video, m.duracion, formatosSubtitulos(m.nombre, nombres), cuadricula, marca + refrescoVistos,
+                    version = "${m.tamano}-${m.modificado}", modificado = m.modificado, seleccionado = m.ruta in sel.marcados, onLongClick = { sel.alternar(m.ruta) },
                 ) { if (sel.activa) sel.alternar(m.ruta) else abrir(ctx, m.uri, uris) }
             }
         }
@@ -584,6 +596,7 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
     var intento by remember { mutableIntStateOf(0) }
     var dialogo by remember { mutableStateOf<Cmd?>(null) }
     var objetivo by remember { mutableStateOf(emptyList<Entrada>()) }
+    var refrescoVistos by remember { mutableIntStateOf(0) }
     var aviso by remember { mutableStateOf<String?>(null) }
     val pedirNotificaciones = rememberPedirNotificaciones()
     val alcance = rememberCoroutineScope() // con la pantalla, no con el diálogo: cerrarlo no debe cancelar el refresco
@@ -619,7 +632,10 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
         sel.hecho()
         if (c == Cmd.TODO) { sel.cambiar(if (sel.marcados.size >= items.size) emptySet() else items.map { it.nombre }.toSet()); return@LaunchedEffect }
         val elegidos = items.filter { it.nombre in sel.marcados }
-        if (elegidos.isNotEmpty() && c != Cmd.COMPARTIR) { objetivo = elegidos; dialogo = c }
+        if (elegidos.isNotEmpty() && (c == Cmd.VISTO || c == Cmd.NO_VISTO)) {
+            elegidos.filter { !it.carpeta }.forEach { Vistos.marcar(ctx, u.uri(it.nombre), c == Cmd.VISTO) }
+            sel.cambiar(emptySet()); refrescoVistos++
+        } else if (elegidos.isNotEmpty() && c != Cmd.COMPARTIR) { objetivo = elegidos; dialogo = c }
     }
     when {
         error != null -> Column(Modifier.padding(16.dp)) {
@@ -640,8 +656,8 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
                 else {
                     val uri = u.uri(e.nombre)
                     FilaArchivo(
-                        e.nombre, legible(e.tamano), uri, esVideo(e.nombre), 0, formatosSubtitulos(e.nombre, nombres), cuadricula, marca,
-                        version = "${e.tamano}-${e.modificado}", seleccionado = e.nombre in sel.marcados, onLongClick = { sel.alternar(e.nombre) },
+                        e.nombre, legible(e.tamano), uri, esVideo(e.nombre), 0, formatosSubtitulos(e.nombre, nombres), cuadricula, marca + refrescoVistos,
+                        version = "${e.tamano}-${e.modificado}", modificado = e.modificado, seleccionado = e.nombre in sel.marcados, onLongClick = { sel.alternar(e.nombre) },
                     ) { if (sel.activa) sel.alternar(e.nombre) else abrir(ctx, uri, uris) }
                 }
             }
@@ -737,21 +753,27 @@ private fun FilaCarpeta(nombre: String, detalle: String?, cuadricula: Boolean, s
 @Composable
 private fun FilaArchivo(
     nombre: String, detalle: String, uri: Uri, video: Boolean, duracion: Long, subs: List<String>, cuadricula: Boolean, marca: Int,
-    version: String = "", seleccionado: Boolean = false, onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
+    version: String = "", seleccionado: Boolean = false, modificado: Long = 0, onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
+    val ctx = LocalContext.current
     val toque = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    // Las imágenes no se "ven" en el sentido de nuevo / a medias / visto.
+    val estado = if (esImagen(nombre)) null else remember(uri, marca) {
+        Vistos.estado(ctx, uri, duracion.takeIf { it > 0 } ?: Miniaturas.duracion(ctx, claveMiniatura(uri, version)), modificado)
+    }
+    val detalleCompleto = listOfNotNull(detalle, estado?.let { Vistos.texto(it) }).joinToString(" · ")
     if (cuadricula) {
         Column(Modifier.clip(RoundedCornerShape(10.dp)).realce(seleccionado).then(toque)) {
-            Portada(uri, video, Modifier.fillMaxWidth().aspectRatio(16f / 9), duracion, marca, subs, version, seleccionado)
+            Portada(uri, video, Modifier.fillMaxWidth().aspectRatio(16f / 9), duracion, marca, subs, version, seleccionado, estado)
             Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
-            Text(detalle, fontSize = 12.sp, color = TextoSec)
+            Text(detalleCompleto, fontSize = 12.sp, color = TextoSec, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     } else {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).realce(seleccionado).then(toque).padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Portada(uri, video, Modifier.width(132.dp).aspectRatio(16f / 9), duracion, marca, subs, version, seleccionado)
+            Portada(uri, video, Modifier.width(132.dp).aspectRatio(16f / 9), duracion, marca, subs, version, seleccionado, estado)
             Column(Modifier.padding(start = 14.dp)) {
-                Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
-                Text(detalle, fontSize = 13.sp, color = TextoSec)
+                Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, color = if (estado?.avance == Avance.VISTO) TextoSec else Color.Unspecified)
+                Text(detalleCompleto, fontSize = 13.sp, color = TextoSec)
             }
         }
     }
@@ -768,7 +790,10 @@ private fun Marca(modifier: Modifier) = Box(modifier.padding(5.dp).size(22.dp).b
 
 /** Miniatura con la duración abajo a la derecha y una barrita de lo ya visto. */
 @Composable
-private fun Portada(uri: Uri, video: Boolean, modifier: Modifier, duracionConocida: Long, marca: Int, subs: List<String> = emptyList(), version: String = "", marcado: Boolean = false) {
+private fun Portada(
+    uri: Uri, video: Boolean, modifier: Modifier, duracionConocida: Long, marca: Int, subs: List<String> = emptyList(), version: String = "",
+    marcado: Boolean = false, estado: EstadoVisto? = null,
+) {
     val ctx = LocalContext.current
     val clave = claveMiniatura(uri, version)
     var imagen by remember(clave) { mutableStateOf(Miniaturas.enMemoria(clave)) }
@@ -777,7 +802,7 @@ private fun Portada(uri: Uri, video: Boolean, modifier: Modifier, duracionConoci
         if (imagen == null) imagen = Miniaturas.obtener(ctx, uri, clave)
         if (duracion == 0L) duracion = Miniaturas.duracion(ctx, clave)
     }
-    val progreso = remember(clave, duracion, marca) { Historial.progreso(ctx, uri, duracion) }
+    val progreso = estado?.fraccion ?: remember(clave, duracion, marca) { Historial.progreso(ctx, uri, duracion) }
     Box(modifier.clip(RoundedCornerShape(8.dp)).background(Tarjeta)) {
         val img = imagen
         if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -792,6 +817,7 @@ private fun Portada(uri: Uri, video: Boolean, modifier: Modifier, duracionConoci
             modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).background(Color(0xB0000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
         )
         if (marcado) Marca(Modifier.align(Alignment.TopEnd))
+        else estado?.let { MarcaVisto(it, Modifier.align(Alignment.TopEnd).padding(5.dp)) }
         progreso?.let {
             Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x66FFFFFF)))
             Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(it).height(3.dp).background(Naranja))
