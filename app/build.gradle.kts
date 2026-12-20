@@ -12,8 +12,8 @@ android {
         applicationId = "com.edgarguitarist.reproductor"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
     }
 
     // Misma llave de release que Lince y Clima si está configurada; si no, la debug.
@@ -62,6 +62,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("com.hierynomus:smbj:0.13.0") // SMB2/3: carpetas compartidas de Windows y NAS
+    implementation("com.rapid7.client:dcerpc:0.12.13") // lista las carpetas compartidas de un equipo (NetShareEnum)
 
     testImplementation("junit:junit:4.13.2")
 }

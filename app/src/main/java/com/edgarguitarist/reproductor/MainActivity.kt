@@ -66,11 +66,11 @@ private fun Inicio() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { elegir.launch(arrayOf("video/*", "audio/*")) }) { Text("Archivo") }
             OutlinedButton(onClick = { pidiendoUrl = true }) { Text("URL") }
-            OutlinedButton(onClick = { nuevo = true }) { Text("+ Carpeta de red") }
+            OutlinedButton(onClick = { nuevo = true }) { Text("+ Equipo de red") }
         }
         Spacer(Modifier.height(16.dp))
         if (servidores.isEmpty()) Text(
-            "Agrega una carpeta compartida (\\\\PC\\Videos) para navegarla. Si junto al video hay un .srt con el mismo nombre, se carga solo.",
+            "Agrega un equipo de la red (su IP o nombre) para navegar sus carpetas compartidas. Si junto al video hay un .srt con el mismo nombre, se carga solo.",
             style = MaterialTheme.typography.bodyMedium,
         )
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -114,26 +114,40 @@ private fun Fila(titulo: String, detalle: String?, onClick: () -> Unit, onLongCl
 @Composable
 private fun Navegador(s: Servidor, onSalir: () -> Unit) {
     val ctx = LocalContext.current
+    var share by remember { mutableStateOf(s.share) } // vacío = la lista de carpetas compartidas del equipo
     var ruta by remember { mutableStateOf("") }
     var entradas by remember { mutableStateOf<List<Entrada>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var intento by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(ruta, intento) {
+    LaunchedEffect(share, ruta, intento) {
         entradas = null; error = null
         try {
-            entradas = withContext(Dispatchers.IO) { Smb.listar(ctx, s.host, s.share, ruta) }
-                .filter { it.carpeta || esMedia(it.nombre) }
+            entradas = withContext(Dispatchers.IO) {
+                if (share.isEmpty()) Smb.compartidas(ctx, s.host).map { Entrada(it, true, 0) }
+                else Smb.listar(ctx, s.host, share, ruta).filter { it.carpeta || esMedia(it.nombre) }
+            }
         } catch (e: Exception) {
+            android.util.Log.w("Reproductor", "No se pudo listar ${s.titulo}\\$ruta", e)
             error = generateSequence(e as Throwable) { it.cause }.last().let { it.message ?: it.javaClass.simpleName }
         }
     }
-    BackHandler { if (ruta.isEmpty()) onSalir() else ruta = ruta.substringBeforeLast('/', "") }
+    val subir = {
+        when {
+            ruta.isNotEmpty() -> ruta = ruta.substringBeforeLast('/', "")
+            share.isNotEmpty() && s.share.isEmpty() -> share = ""
+            else -> onSalir()
+        }
+    }
+    BackHandler(onBack = subir)
 
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { if (ruta.isEmpty()) onSalir() else ruta = ruta.substringBeforeLast('/', "") }) { Text("‹ Atrás") }
-            Text(s.titulo + if (ruta.isEmpty()) "" else "\\" + ruta.replace('/', '\\'), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            TextButton(onClick = subir) { Text("‹ Atrás") }
+            Text(
+                listOf("\\\\" + s.host, share, ruta.replace('/', '\\')).filter { it.isNotEmpty() }.joinToString("\\"),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
         Spacer(Modifier.height(8.dp))
         val lista = entradas
@@ -143,11 +157,13 @@ private fun Navegador(s: Servidor, onSalir: () -> Unit) {
                 TextButton(onClick = { intento++ }) { Text("Reintentar") }
             }
             lista == null -> CircularProgressIndicator()
-            lista.isEmpty() -> Text("No hay carpetas ni archivos de audio o video.")
+            lista.isEmpty() -> Text(if (share.isEmpty()) "El equipo no comparte ninguna carpeta." else "No hay carpetas ni archivos de audio o video.")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(lista) { e ->
-                    if (e.carpeta) Fila("📁 ${e.nombre}", null, onClick = { ruta = if (ruta.isEmpty()) e.nombre else "$ruta/${e.nombre}" })
-                    else Fila(e.nombre, legible(e.tamano), onClick = { reproducir(ctx, Smb.uri(s.host, s.share, "$ruta/${e.nombre}")) })
+                    if (e.carpeta) Fila("📁 ${e.nombre}", null, onClick = {
+                        if (share.isEmpty()) share = e.nombre else ruta = if (ruta.isEmpty()) e.nombre else "$ruta/${e.nombre}"
+                    })
+                    else Fila(e.nombre, legible(e.tamano), onClick = { reproducir(ctx, Smb.uri(s.host, share, "$ruta/${e.nombre}")) })
                 }
             }
         }
@@ -162,11 +178,11 @@ private fun DialogoServidor(inicial: Servidor?, onGuardar: (Servidor) -> Unit, o
     var clave by remember { mutableStateOf(inicial?.clave ?: "") }
     AlertDialog(
         onDismissRequest = onCerrar,
-        title = { Text(if (inicial == null) "Carpeta de red" else "Editar carpeta") },
+        title = { Text(if (inicial == null) "Equipo de red" else "Editar equipo") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(host, { host = it.trim() }, label = { Text("PC o IP (192.168.1.10)") }, singleLine = true)
-                OutlinedTextField(share, { share = it.trim().trim('\\', '/') }, label = { Text("Carpeta compartida (Videos)") }, singleLine = true)
+                OutlinedTextField(share, { share = it.trim().trim('\\', '/') }, label = { Text("Carpeta compartida (opcional)") }, singleLine = true)
                 OutlinedTextField(usuario, { usuario = it }, label = { Text("Usuario (vacío = invitado)") }, singleLine = true)
                 OutlinedTextField(
                     clave, { clave = it }, label = { Text("Contraseña") }, singleLine = true,
@@ -176,7 +192,7 @@ private fun DialogoServidor(inicial: Servidor?, onGuardar: (Servidor) -> Unit, o
             }
         },
         confirmButton = {
-            TextButton(onClick = { onGuardar(Servidor(host, share, usuario.trim(), clave)) }, enabled = host.isNotBlank() && share.isNotBlank()) { Text("Guardar") }
+            TextButton(onClick = { onGuardar(Servidor(host, share, usuario.trim(), clave)) }, enabled = host.isNotBlank()) { Text("Guardar") }
         },
         dismissButton = { onBorrar?.let { TextButton(onClick = it) { Text("Borrar") } } },
     )

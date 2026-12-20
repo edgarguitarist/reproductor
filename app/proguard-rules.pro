@@ -7,3 +7,8 @@
 -dontwarn javax.**
 -dontwarn org.ietf.jgss.**
 -dontwarn com.sun.**
+
+# dcerpc (lista las carpetas compartidas) lanza java.rmi.UnmarshalException ante respuestas RPC mal formadas;
+# Android no tiene java.rmi. shortcut: en ese caso raro la app cae con NoClassDefFoundError; envolverlo si pasa.
+-dontwarn java.rmi.**
+-keep class com.rapid7.client.dcerpc.** { *; }

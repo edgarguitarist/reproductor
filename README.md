@@ -5,9 +5,10 @@ Reproductor de audio y video para Android, al estilo MX Player, con lo que a MX 
 
 ## Qué hace
 
-- **Carpetas de red (SMB2/3)**: Windows, NAS, Samba. Se guarda `PC o IP` (admite `host:puerto`), la carpeta
-  compartida, y usuario/contraseña (`DOMINIO\usuario` también; vacío = invitado). Mantener pulsada una carpeta para
-  editarla o borrarla.
+- **Equipos de red (SMB2/3)**: Windows, NAS, Samba. Se guarda la IP o el nombre (admite `host:puerto`) y
+  usuario/contraseña (`DOMINIO\usuario` también; vacío = invitado). Al abrirlo lista sus carpetas compartidas (con
+  [dcerpc](https://github.com/rapid7/smbj-rpc)); también se puede guardar una carpeta concreta. Mantener pulsado para
+  editar o borrar.
 - **Subtítulos automáticos**: al abrir `Peli.mkv` se cargan `Peli.srt`, `Peli.es.srt`, `Peli.en.forced.srt`…
   Se muestra el del idioma del teléfono (o el que no tiene etiqueta); el botón CC cambia entre ellos.
   Los `.srt` en Windows-1252 (lo normal en español) se convierten a UTF-8 para que salgan bien la ñ y las tildes.
@@ -55,6 +56,6 @@ docker run -d --rm --name reproductor-smb -p 4445:445 -e USER=edgar -e PASS=prue
 ## Pendiente (no hecho todavía)
 
 - Gestos tipo MX: deslizar para brillo, volumen y avance; bloqueo de pantalla.
-- Listar las carpetas compartidas de un equipo (hoy hay que escribir el nombre) y descubrir equipos en la red.
+- Descubrir equipos en la red (hoy hay que escribir la IP).
 - Subtítulos `.ass`/`.vtt` junto al video, y elegir un `.srt` a mano.
 - Reproducción en segundo plano para audio.

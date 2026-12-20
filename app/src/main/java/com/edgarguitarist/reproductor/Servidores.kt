@@ -4,9 +4,9 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Una carpeta compartida por SMB (Windows, NAS, Samba). Usuario vacío = invitado. */
+/** Un equipo SMB (Windows, NAS, Samba) y, si se quiere, una de sus carpetas compartidas. Usuario vacío = invitado. */
 data class Servidor(val host: String, val share: String, val usuario: String = "", val clave: String = "") {
-    val titulo get() = "\\\\$host\\$share"
+    val titulo get() = "\\\\$host" + if (share.isEmpty()) "" else "\\$share"
 }
 
 object Servidores {

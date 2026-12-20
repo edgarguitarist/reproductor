@@ -11,7 +11,10 @@ import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
+import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.File
+import com.rapid7.client.dcerpc.mssrvs.ServerService
+import com.rapid7.client.dcerpc.transport.SMBTransportFactories
 import java.util.EnumSet
 import java.util.concurrent.TimeUnit
 
@@ -38,6 +41,7 @@ object Smb {
             .withSoTimeout(60, TimeUnit.SECONDS)
             .build()
     )
+    private val sesiones = HashMap<String, Session>()
     private val discos = HashMap<String, DiskShare>()
 
     fun uri(host: String, share: String, ruta: String): Uri = Uri.Builder().scheme("smb").authority(host)
@@ -49,11 +53,13 @@ object Smb {
         return disco(ctx, uri.authority!!, seg[0]) to seg.drop(1).joinToString("\\")
     }
 
+    /** Una sesión por equipo; las credenciales salen de la carpeta guardada para ese host. */
     @Synchronized
-    fun disco(ctx: Context, host: String, share: String): DiskShare {
-        val clave = "$host/$share".lowercase()
-        discos[clave]?.takeIf { it.isConnected }?.let { return it }
-        val s = Servidores.leer(ctx).firstOrNull { it.host.equals(host, true) && it.share.equals(share, true) }
+    private fun sesion(ctx: Context, host: String, share: String): Session {
+        val clave = host.lowercase()
+        sesiones[clave]?.takeIf { it.connection.isConnected }?.let { return it }
+        val guardados = Servidores.leer(ctx).filter { it.host.equals(host, true) }
+        val s = guardados.firstOrNull { it.share.equals(share, true) } ?: guardados.firstOrNull()
         val auth = if (s == null || s.usuario.isBlank()) AuthenticationContext.guest()
         else {
             // "DOMINIO\usuario" o "usuario"
@@ -62,9 +68,21 @@ object Smb {
         }
         // "host" o "host:puerto" (un NAS o Samba que no escucha en el 445)
         val puerto = host.substringAfter(':', "").toIntOrNull() ?: 445
-        val sesion = cliente.connect(host.substringBefore(':'), puerto).authenticate(auth)
-        return (sesion.connectShare(share) as DiskShare).also { discos[clave] = it }
+        return cliente.connect(host.substringBefore(':'), puerto).authenticate(auth).also { sesiones[clave] = it }
     }
+
+    @Synchronized
+    fun disco(ctx: Context, host: String, share: String): DiskShare {
+        val clave = "$host/$share".lowercase()
+        discos[clave]?.takeIf { it.isConnected }?.let { return it }
+        return (sesion(ctx, host, share).connectShare(share) as DiskShare).also { discos[clave] = it }
+    }
+
+    /** Las carpetas compartidas de disco del equipo, sin las administrativas (C$, ADMIN$…). */
+    fun compartidas(ctx: Context, host: String): List<String> =
+        ServerService(SMBTransportFactories.SRVSVC.getTransport(sesion(ctx, host, "")))
+            .shares1.filter { it.type and 0xFF == 0 && !it.netName.endsWith("$") }
+            .map { it.netName }.sortedBy { it.lowercase() }
 
     fun listar(ctx: Context, host: String, share: String, ruta: String): List<Entrada> =
         disco(ctx, host, share).list(ruta.replace('/', '\\'))
