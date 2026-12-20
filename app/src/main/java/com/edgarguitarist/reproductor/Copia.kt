@@ -72,7 +72,8 @@ object Copia {
     }
 }
 
-private class Lector(val tam: Long, val leer: (ByteArray, Long, Int) -> Int, val cerrar: () -> Unit)
+/** leer(destino, desplazamiento en el destino, posición en el archivo, cuántos) */
+private class Lector(val tam: Long, val leer: (ByteArray, Int, Long, Int) -> Int, val cerrar: () -> Unit)
 
 /** Mensaje de error legible para el usuario (los de smbj suelen ser crípticos). */
 private class ErrorCopia(msg: String) : Exception(msg)
@@ -210,11 +211,13 @@ class CopiaWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         "smb" -> {
             val (share, ruta) = Smb.ubicar(applicationContext, u)
             val f = Smb.abrirArchivo(share, ruta)
-            Lector(f.fileInformation.standardInformation.endOfFile, { b, pos, n -> f.read(b, pos, 0, n) }, { runCatching { f.close() } })
+            val tam = f.fileInformation.standardInformation.endOfFile
+            val l = LectorSmb(f, tam, LectorSmb.bloquePara(share.treeConnect.session.connection.negotiatedProtocol.maxReadSize))
+            Lector(tam, { b, off, pos, n -> l.leer(pos, b, off, n) }, { l.close(); runCatching { f.close() } })
         }
         else -> {
             val f = java.io.RandomAccessFile(File(u.path!!), "r")
-            Lector(f.length(), { b, pos, n -> f.seek(pos); f.read(b, 0, n) }, { runCatching { f.close() } })
+            Lector(f.length(), { b, off, pos, n -> f.seek(pos); f.read(b, off, n) }, { runCatching { f.close() } })
         }
     }
 
@@ -233,19 +236,27 @@ class CopiaWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
                 if (share.fileExists(final)) throw ErrorCopia("Ya existe «$nombre» en el destino")
                 if (share.fileExists(parte)) share.rm(parte) // resto de una copia interrumpida
                 val buf = ByteArray(minOf(1 shl 20, share.treeConnect.session.connection.negotiatedProtocol.maxWriteSize.toInt()))
-                val leer = minOf(buf.size, share.treeConnect.session.connection.negotiatedProtocol.maxReadSize.toInt())
                 val f = share.openFile(parte, EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE), null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_CREATE, null)
                 var bien = false
+                // Varias escrituras en vuelo: cada bloque va en su propio arreglo porque el anterior sigue viajando.
+                val enVuelo = ArrayDeque<java.util.concurrent.Future<Long>>()
                 try {
                     var pos = 0L
                     while (pos < total) {
                         coroutineContext.ensureActive()
-                        val n = lector.leer(buf, pos, minOf(leer.toLong(), total - pos).toInt())
-                        if (n <= 0) throw ErrorCopia("«$nombre» terminó antes de lo esperado")
-                        f.write(buf, pos, 0, n)
-                        pos += n
+                        val trozo = ByteArray(minOf(buf.size.toLong(), total - pos).toInt())
+                        var lleno = 0
+                        while (lleno < trozo.size) {
+                            val n = lector.leer(trozo, lleno, pos + lleno, trozo.size - lleno)
+                            if (n <= 0) throw ErrorCopia("«$nombre» terminó antes de lo esperado")
+                            lleno += n
+                        }
+                        enVuelo.addLast(f.writeAsync(trozo, pos, 0, lleno))
+                        if (enVuelo.size >= 4) enVuelo.removeFirst().get()
+                        pos += lleno
                         progreso(nombre, pos, total)
                     }
+                    while (enVuelo.isNotEmpty()) enVuelo.removeFirst().get()
                     if (pos != total) throw ErrorCopia("El tamaño copiado de «$nombre» no coincide con el original")
                     f.rename(final, false)
                     bien = true
@@ -266,7 +277,7 @@ class CopiaWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
                         var pos = 0L
                         while (pos < total) {
                             coroutineContext.ensureActive()
-                            val n = lector.leer(buf, pos, minOf(buf.size.toLong(), total - pos).toInt())
+                            val n = lector.leer(buf, 0, pos, minOf(buf.size.toLong(), total - pos).toInt())
                             if (n <= 0) throw ErrorCopia("«$nombre» terminó antes de lo esperado")
                             out.write(buf, 0, n)
                             pos += n

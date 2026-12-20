@@ -15,7 +15,7 @@ import androidx.media3.datasource.TransferListener
 import com.hierynomus.smbj.share.File
 import java.io.IOException
 
-/** Lee `smb://` para ExoPlayer, con lecturas de hasta 1 MiB para no pagar la latencia de red por cada pedazo chico. */
+/** Lee `smb://` para ExoPlayer con [LectorSmb]: varios bloques de 1 MiB pedidos por adelantado, así no hay pausas de red. */
 @UnstableApi
 class SmbDataSource(private val ctx: Context) : BaseDataSource(true) {
     private var uri: Uri? = null
@@ -24,9 +24,7 @@ class SmbDataSource(private val ctx: Context) : BaseDataSource(true) {
     private var abierto = false
     private var pos = 0L
     private var restantes = 0L
-    private var buf = ByteArray(0)
-    private var bufIni = 0L
-    private var bufLen = 0
+    private var lector: LectorSmb? = null
 
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri
@@ -49,12 +47,11 @@ class SmbDataSource(private val ctx: Context) : BaseDataSource(true) {
                 memoria = aUtf8(crudo.copyOf(leido)).also { total = it.size.toLong() }
             } else {
                 val max = share.treeConnect.session.connection.negotiatedProtocol.maxReadSize
-                buf = ByteArray(minOf(1 shl 20, max))
+                lector = LectorSmb(f, total, LectorSmb.bloquePara(max))
             }
             if (dataSpec.position > total) throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
             pos = dataSpec.position
             restantes = if (dataSpec.length != C.LENGTH_UNSET.toLong()) minOf(dataSpec.length, total - pos) else total - pos
-            bufLen = 0
         } catch (e: IOException) {
             throw e
         } catch (e: Exception) { // smbj lanza SMBApiException (runtime) si no existe, no hay permiso, etc.
@@ -74,17 +71,12 @@ class SmbDataSource(private val ctx: Context) : BaseDataSource(true) {
             n = minOf(length.toLong(), restantes).toInt()
             System.arraycopy(mem, pos.toInt(), buffer, offset, n)
         } else {
-            if (pos < bufIni || pos >= bufIni + bufLen) {
-                bufIni = pos
-                bufLen = try {
-                    archivo!!.read(buf, pos, 0, minOf(buf.size.toLong(), restantes).toInt())
-                } catch (e: Exception) {
-                    throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
-                }
-                if (bufLen <= 0) return C.RESULT_END_OF_INPUT
+            n = try {
+                lector!!.leer(pos, buffer, offset, minOf(length.toLong(), restantes).toInt())
+            } catch (e: Exception) {
+                throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
             }
-            n = minOf(length.toLong(), restantes, bufIni + bufLen - pos).toInt()
-            System.arraycopy(buf, (pos - bufIni).toInt(), buffer, offset, n)
+            if (n <= 0) return C.RESULT_END_OF_INPUT
         }
         pos += n
         restantes -= n
@@ -95,10 +87,11 @@ class SmbDataSource(private val ctx: Context) : BaseDataSource(true) {
     override fun getUri(): Uri? = uri
 
     override fun close() {
+        lector?.close()
+        lector = null
         try { archivo?.close() } catch (_: Exception) {}
         archivo = null
         memoria = null
-        bufLen = 0
         if (abierto) { abierto = false; transferEnded() }
         uri = null
     }
