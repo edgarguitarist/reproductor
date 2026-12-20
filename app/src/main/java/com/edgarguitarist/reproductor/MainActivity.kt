@@ -281,6 +281,8 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
     var moviendo by remember { mutableStateOf<Medio?>(null) }
     var acciones by remember { mutableStateOf<Medio?>(null) }
     var copiando by remember { mutableStateOf<Medio?>(null) }
+    var carpetaAcciones by remember { mutableStateOf<CarpetaLocal?>(null) }
+    var copiandoCarpeta by remember { mutableStateOf<CarpetaLocal?>(null) }
     val pedirNotificaciones = rememberPedirNotificaciones()
     val alcance = rememberCoroutineScope() // con la pantalla, no con el diálogo: cerrarlo no debe cancelar el refresco
     val pedirViejo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permiso = it }
@@ -322,7 +324,7 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
                 // Dos "Camera" (DCIM y otra app): se dice de qué carpeta cuelga cada una.
                 val padre = if (c.nombre.lowercase() in repetidos) c.ruta.substringBeforeLast('/').substringAfterLast('/') + " · " else ""
                 val detalle = padre + contar(c.medios) + " · " + legible(c.tamano)
-                FilaCarpeta(c.nombre, detalle, cuadricula) { onCarpeta(c) }
+                FilaCarpeta(c.nombre, detalle, cuadricula, onLongClick = { carpetaAcciones = c }) { onCarpeta(c) }
             }
         }
     } else {
@@ -343,6 +345,14 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
     }
 
     AccionesLocal(acciones, onMover = { acciones = null; moviendo = it }, onCopiar = { acciones = null; copiando = it }) { acciones = null }
+    carpetaAcciones?.let { c ->
+        MenuAcciones(c.nombre, listOf("Copiar la carpeta a la PC…" to { carpetaAcciones = null; copiandoCarpeta = c })) { carpetaAcciones = null }
+    }
+    copiandoCarpeta?.let { c ->
+        DestinoRed(c.nombre, onElegir = { destino ->
+            copiandoCarpeta = null; pedirNotificaciones(); Copia.copiar(ctx, Uri.fromFile(java.io.File(c.ruta)), destino, carpeta = true)
+        }) { copiandoCarpeta = null }
+    }
     copiando?.let { m ->
         DestinoRed(m.nombre, onElegir = { destino -> copiando = null; pedirNotificaciones(); Copia.copiar(ctx, m.uri, destino) }) { copiando = null }
     }
@@ -438,6 +448,8 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
     var moviendo by remember { mutableStateOf<Entrada?>(null) }
     var acciones by remember { mutableStateOf<Entrada?>(null) }
     var copiando by remember { mutableStateOf<Entrada?>(null) }
+    var carpetaAcciones by remember { mutableStateOf<Entrada?>(null) }
+    var copiandoCarpeta by remember { mutableStateOf<Entrada?>(null) }
     val pedirNotificaciones = rememberPedirNotificaciones()
     val alcance = rememberCoroutineScope() // con la pantalla, no con el diálogo: cerrarlo no debe cancelar el refresco
 
@@ -477,7 +489,8 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
         )
         else -> Rejilla(cuadricula) {
             items(lista, key = { it.nombre }) { e ->
-                if (e.carpeta) FilaCarpeta(e.nombre, null, cuadricula) { onIr(u.entrar(e.nombre)) }
+                // Una carpeta compartida entera (la lista de arriba del todo) no se ofrece: puede ser todo un disco.
+                if (e.carpeta) FilaCarpeta(e.nombre, null, cuadricula, onLongClick = if (u.share.isEmpty()) null else ({ carpetaAcciones = e })) { onIr(u.entrar(e.nombre)) }
                 else {
                     val uri = u.uri(e.nombre)
                     FilaArchivo(
@@ -489,6 +502,14 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
         }
     }
 
+    carpetaAcciones?.let { e ->
+        MenuAcciones(e.nombre, listOf("Copiar la carpeta al teléfono…" to { carpetaAcciones = null; copiandoCarpeta = e })) { carpetaAcciones = null }
+    }
+    copiandoCarpeta?.let { e ->
+        DestinoTelefono(e.nombre, onElegir = { destino ->
+            copiandoCarpeta = null; pedirNotificaciones(); Copia.copiar(ctx, u.uri(e.nombre), destino, carpeta = true)
+        }) { copiandoCarpeta = null }
+    }
     acciones?.let { e ->
         MenuAcciones(e.nombre, listOf("Mover…" to { acciones = null; moviendo = e }, "Copiar al teléfono…" to { acciones = null; copiando = e })) { acciones = null }
     }
@@ -533,9 +554,10 @@ private fun Rejilla(cuadricula: Boolean, contenido: androidx.compose.foundation.
 }
 
 @Composable
-private fun FilaCarpeta(nombre: String, detalle: String?, cuadricula: Boolean, onClick: () -> Unit) {
+private fun FilaCarpeta(nombre: String, detalle: String?, cuadricula: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+    val toque = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
     if (cuadricula) {
-        Column(Modifier.clip(RoundedCornerShape(10.dp)).combinedClickableSimple(onClick)) {
+        Column(Modifier.clip(RoundedCornerShape(10.dp)).then(toque)) {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 10).clip(RoundedCornerShape(10.dp)).background(Tarjeta), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.Folder, null, Modifier.size(56.dp), tint = Naranja)
             }
@@ -543,7 +565,7 @@ private fun FilaCarpeta(nombre: String, detalle: String?, cuadricula: Boolean, o
             detalle?.let { Text(it, fontSize = 12.sp, color = TextoSec, maxLines = 1) }
         }
     } else {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickableSimple(onClick).padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).then(toque).padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(width = 64.dp, height = 52.dp).clip(RoundedCornerShape(8.dp)).background(Tarjeta), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.Folder, null, Modifier.size(34.dp), tint = Naranja)
             }
