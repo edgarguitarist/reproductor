@@ -49,6 +49,14 @@ import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import androidx.media3.cast.CastPlayer
+import androidx.media3.cast.SessionAvailabilityListener
+import androidx.mediarouter.app.MediaRouteButton
+import com.google.android.gms.cast.framework.CastButtonFactory
+import com.google.android.gms.cast.framework.CastContext
+import com.google.android.gms.cast.framework.CastSession
+import android.view.ContextThemeWrapper
+import android.view.ViewGroup.MarginLayoutParams
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +81,31 @@ class PlayerActivity : ComponentActivity() {
     private val nombresModo = arrayOf("Ajustar", "Llenar (recortar)", "Estirar")
     private val posiciones by lazy { getSharedPreferences("posiciones", MODE_PRIVATE) }
 
+    // --- Cast ---
+    private var lista: List<Uri> = emptyList()
+    private var subsLista: List<List<Pair<Uri, SubtituloHermano>>> = emptyList()
+    private var castContext: CastContext? = null
+    private var cast: CastPlayer? = null
+    private var enCast = false
+    private var audioCelular = false
+    private var ignorarSalto = false
+    private var ultIdx = 0
+    private var ultPos = 0L
+    private var ultJugando = true
+    private val castPrefs by lazy { getSharedPreferences("cast", MODE_PRIVATE) }
+    /** Cuánto se atrasa el audio del teléfono respecto a la tele (la imagen de la tele llega con retraso). */
+    private var retrasoMs = 0
+    private lateinit var panelCast: LinearLayout
+    private lateinit var textoCast: TextView
+    private lateinit var botonAudio: TextView
+    private lateinit var filaRetraso: LinearLayout
+    private lateinit var textoRetraso: TextView
+    /** El reproductor que manda ahora: la tele si se está casteando, si no el local. */
+    private val activo: Player get() = if (enCast) cast!! else player
+    private val tic = object : Runnable {
+        override fun run() { tick(); handler.postDelayed(this, 1000) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = applicationContext
@@ -90,38 +123,9 @@ class PlayerActivity : ComponentActivity() {
             .setMediaSourceFactory(DefaultMediaSourceFactory { Fuente(app) }.experimentalParseSubtitlesDuringExtraction(false))
             .build()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        player.addListener(object : Player.Listener {
-            override fun onTracksChanged(tracks: Tracks) {
-                // Solo audio: orientación libre.
-                if (!tracks.isEmpty && !tracks.containsType(C.TRACK_TYPE_VIDEO)) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
-            override fun onVideoSizeChanged(size: VideoSize) {
-                if (size.width == 0 || size.height == 0) return
-                requestedOrientation = if (size.height > size.width) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            }
-            // Al pasar de un archivo a otro de la lista: guardar dónde quedó el anterior y retomar el nuevo.
-            override fun onPositionDiscontinuity(viejo: Player.PositionInfo, nuevo: Player.PositionInfo, razon: Int) {
-                if (viejo.mediaItemIndex == nuevo.mediaItemIndex) return
-                viejo.mediaItem?.mediaId?.let { id ->
-                    Vistos.registrar(this@PlayerActivity, Uri.parse(id), viejo.positionMs, 0, razon == Player.DISCONTINUITY_REASON_AUTO_TRANSITION)
-                }
-                val u = nuevo.mediaItem?.mediaId?.let(Uri::parse) ?: return
-                actual = u
-                titulo.text = nombre(u)
-                Historial.anotar(this@PlayerActivity, u)
-                val guardada = posiciones.getLong(u.toString(), 0)
-                if (guardada > 0 && nuevo.positionMs < 1000) player.seekTo(guardada)
-            }
-            override fun onPlaybackStateChanged(estado: Int) {
-                val u = actual ?: return
-                if (estado == Player.STATE_READY) Vistos.guardarDuracion(this@PlayerActivity, u, player.duration.takeIf { it != C.TIME_UNSET } ?: 0)
-                if (estado == Player.STATE_ENDED) Vistos.registrar(this@PlayerActivity, u, player.currentPosition, player.duration.takeIf { it != C.TIME_UNSET } ?: 0, true)
-            }
-            override fun onPlayerError(error: PlaybackException) {
-                val causa = generateSequence(error as Throwable) { it.cause }.last().message
-                Toast.makeText(this@PlayerActivity, "No se pudo reproducir: ${causa ?: error.errorCodeName}", Toast.LENGTH_LONG).show()
-            }
-        })
+        player.addListener(escucha(player))
+        retrasoMs = castPrefs.getInt("retraso", 0)
+        prepararCast()
         vista = PlayerView(this).apply {
             player = this@PlayerActivity.player
             keepScreenOn = true
@@ -141,6 +145,49 @@ class PlayerActivity : ComponentActivity() {
         }
         cargar(intent)
     }
+
+    private fun escucha(p: Player) = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                if (p !== activo || enCast) return
+                // Solo audio: orientación libre.
+                if (!tracks.isEmpty && !tracks.containsType(C.TRACK_TYPE_VIDEO)) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            override fun onVideoSizeChanged(size: VideoSize) {
+                if (p !== activo) return
+                if (size.width == 0 || size.height == 0) return
+                requestedOrientation = if (size.height > size.width) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+            // Al pasar de un archivo a otro de la lista: guardar dónde quedó el anterior y retomar el nuevo.
+            override fun onPositionDiscontinuity(viejo: Player.PositionInfo, nuevo: Player.PositionInfo, razon: Int) {
+                if (p !== activo || ignorarSalto || viejo.mediaItemIndex == nuevo.mediaItemIndex) return
+                viejo.mediaItem?.mediaId?.let { id ->
+                    Vistos.registrar(this@PlayerActivity, Uri.parse(id), viejo.positionMs, 0, razon == Player.DISCONTINUITY_REASON_AUTO_TRANSITION)
+                }
+                val u = nuevo.mediaItem?.mediaId?.let(Uri::parse) ?: return
+                actual = u
+                titulo.text = nombre(u)
+                Historial.anotar(this@PlayerActivity, u)
+                val guardada = posiciones.getLong(u.toString(), 0)
+                if (guardada > 0 && nuevo.positionMs < 1000) p.seekTo(guardada)
+            }
+            override fun onPlaybackStateChanged(estado: Int) {
+                if (p !== activo) return
+                val u = actual ?: return
+                if (estado == Player.STATE_READY) Vistos.guardarDuracion(this@PlayerActivity, u, p.duration.takeIf { it != C.TIME_UNSET } ?: 0)
+                if (estado == Player.STATE_ENDED) Vistos.registrar(this@PlayerActivity, u, p.currentPosition, p.duration.takeIf { it != C.TIME_UNSET } ?: 0, true)
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                if (p === cast) {
+                    // El receptor por defecto no traga todo (p. ej. MKV con AC3/DTS según el modelo): no se transcodifica.
+                    Toast.makeText(this@PlayerActivity, "La tele no puede reproducir este formato", Toast.LENGTH_LONG).show()
+                    castContext?.sessionManager?.endCurrentSession(true)
+                    return
+                }
+                if (p !== activo) return
+                val causa = generateSequence(error as Throwable) { it.cause }.last().message
+                Toast.makeText(this@PlayerActivity, "No se pudo reproducir: ${causa ?: error.errorCodeName}", Toast.LENGTH_LONG).show()
+            }
+        }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -165,6 +212,7 @@ class PlayerActivity : ComponentActivity() {
             setPadding(dp(8), dp(8), dp(8), dp(24))
             addView(boton(R.drawable.ic_player_back, "Atrás") { finish() }, dp(44), dp(44))
             addView(titulo, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+            if (castContext != null) addView(botonCast(), dp(44), dp(44))
             addView(boton(R.drawable.ic_player_aspect, "Relación de aspecto") { ciclarAspecto() }, dp(44), dp(44))
             addView(boton(R.drawable.ic_player_rotate, "Rotar") { rotar() }, dp(44), dp(44))
             addView(boton(R.drawable.ic_player_lock, "Bloquear") { bloquear(true) }, dp(44), dp(44))
@@ -191,6 +239,7 @@ class PlayerActivity : ComponentActivity() {
         raiz.addView(indicador, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         candado = boton(R.drawable.ic_player_unlock, "Desbloquear", fondo = true) { bloquear(false) }.apply { visibility = View.GONE }
         raiz.addView(candado, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER_VERTICAL or Gravity.START).apply { marginStart = dp(32) })
+        armarPanelCast(raiz)
         vista.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v ->
             barra.visibility = if (bloqueado) View.GONE else v
         })
@@ -243,8 +292,8 @@ class PlayerActivity : ComponentActivity() {
         var ignorar = false
 
         fun saltar(ms: Long) {
-            val dur = if (player.duration == C.TIME_UNSET) Long.MAX_VALUE else player.duration
-            player.seekTo((player.currentPosition + ms).coerceIn(0, dur))
+            val dur = if (activo.duration == C.TIME_UNSET) Long.MAX_VALUE else activo.duration
+            activo.seekTo((activo.currentPosition + ms).coerceIn(0, dur))
             mostrarInd(if (ms > 0) "+${ms / 1000} s" else "−${-ms / 1000} s")
         }
 
@@ -278,7 +327,7 @@ class PlayerActivity : ComponentActivity() {
                     if (abs(tx) < dp(12) && abs(ty) < dp(12)) return true
                     modo = if (abs(tx) > abs(ty)) 3 else if (e1.x > vista.width / 2f) 1 else 2
                     inicio = when (modo) {
-                        1 -> audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                        1 -> if (volumenTele()) sesionCast()?.volume?.toFloat() ?: 0.5f else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
                         2 -> window.attributes.screenBrightness.takeIf { it >= 0 } ?: runCatching {
                             Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
                         }.getOrDefault(0.5f)
@@ -287,7 +336,11 @@ class PlayerActivity : ComponentActivity() {
                 }
                 val frac = -ty / (vista.height * 0.7f) // arrastrar todo el alto útil = rango completo
                 when (modo) {
-                    1 -> {
+                    1 -> if (volumenTele()) {
+                        val v = (inicio + frac).coerceIn(0f, 1f)
+                        runCatching { sesionCast()?.setVolume(v.toDouble()) }
+                        mostrarInd("Volumen de la tele ${(v * 100).toInt()}%", (v * 100).toInt())
+                    } else {
                         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                         val v = (inicio + frac * max).coerceIn(0f, max.toFloat())
                         audio.setStreamVolume(AudioManager.STREAM_MUSIC, v.toInt(), 0)
@@ -299,12 +352,12 @@ class PlayerActivity : ComponentActivity() {
                         mostrarInd("Brillo ${(b * 100).toInt()}%", (b * 100).toInt())
                     }
                     3 -> {
-                        val dur = player.duration
+                        val dur = activo.duration
                         if (dur == C.TIME_UNSET) return true
                         // Todo el ancho = 90 s, con tope a 1/3 de la duración en videos cortos.
                         val delta = (tx / vista.width * minOf(90_000L, maxOf(dur / 3, 10_000L))).toLong()
-                        objetivo = (player.currentPosition + delta).coerceIn(0, dur)
-                        val d = objetivo - player.currentPosition
+                        objetivo = (activo.currentPosition + delta).coerceIn(0, dur)
+                        val d = objetivo - activo.currentPosition
                         mostrarInd("${if (d < 0) "−" else "+"}${tiempo(d)} / ${tiempo(dur)}\n${tiempo(objetivo)}")
                     }
                 }
@@ -330,7 +383,7 @@ class PlayerActivity : ComponentActivity() {
             if (escala.isInProgress) ignorar = true
             detector.onTouchEvent(ev)
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                if (modo == 3 && objetivo >= 0 && ev.actionMasked == MotionEvent.ACTION_UP && !ignorar) player.seekTo(objetivo)
+                if (modo == 3 && objetivo >= 0 && ev.actionMasked == MotionEvent.ACTION_UP && !ignorar) activo.seekTo(objetivo)
                 modo = 0; objetivo = -1
             }
             true
@@ -360,9 +413,9 @@ class PlayerActivity : ComponentActivity() {
             val subsLista = withContext(Dispatchers.IO) { subtitulosDeLista(applicationContext, lista) }
             // Se muestra de entrada el del idioma del teléfono; si no hay, el primero (el que no tiene etiqueta).
             val preferidos = idiomasPreferidos(this@PlayerActivity)
+            this@PlayerActivity.lista = lista; this@PlayerActivity.subsLista = subsLista
             val items = lista.zip(subsLista) { u, subs ->
-                // Ajustes: idioma del teléfono, uno fijo, o ninguno (-1 = ningún subtítulo marcado de entrada).
-                val elegido = preferidos?.let { p -> subs.indexOfFirst { idiomaDe(it.second.etiqueta) in p }.coerceAtLeast(0) } ?: -1
+                val elegido = subElegido(subs, preferidos)
                 MediaItem.Builder().setUri(u).setMediaId(u.toString())
                     .setSubtitleConfigurations(subs.mapIndexed { i, (su, sh) ->
                         MediaItem.SubtitleConfiguration.Builder(su)
@@ -381,26 +434,195 @@ class PlayerActivity : ComponentActivity() {
             val inicio = lista.indexOf(uri)
             val subs = subsLista[inicio]
             if (subs.isNotEmpty()) Toast.makeText(this@PlayerActivity, "Subtítulos: ${subs.joinToString { it.second.archivo }}", Toast.LENGTH_SHORT).show()
-            player.setMediaItems(items, inicio, posiciones.getLong(uri.toString(), 0))
-            player.prepare()
-            player.play()
+            val pos = posiciones.getLong(uri.toString(), 0)
+            player.setMediaItems(items, inicio, pos)
+            if (cast?.isCastSessionAvailable == true) iniciarCast(inicio, pos) else { player.prepare(); player.play() }
         }
+    }
+
+    /** Ajustes: idioma del teléfono, uno fijo, o ninguno (-1 = ningún subtítulo marcado de entrada). */
+    private fun subElegido(subs: List<Pair<Uri, SubtituloHermano>>, preferidos: Set<String>?) =
+        preferidos?.let { p -> subs.indexOfFirst { idiomaDe(it.second.etiqueta) in p }.coerceAtLeast(0) } ?: -1
+
+    // ---------------------------------------------------------------- Cast
+
+    private fun prepararCast() {
+        // Sin Google Play Services (o sin Cast) la app sigue igual, solo sin el botón.
+        runCatching {
+            val cc = CastContext.getSharedInstance(this)
+            val cp = CastPlayer(cc)
+            cp.addListener(escucha(cp))
+            cp.setSessionAvailabilityListener(object : SessionAvailabilityListener {
+                override fun onCastSessionAvailable() { if (lista.isNotEmpty()) iniciarCast(player.currentMediaItemIndex, player.currentPosition) }
+                override fun onCastSessionUnavailable() { salirCast() }
+            })
+            castContext = cc; cast = cp
+        }
+    }
+
+    /** MediaRouteButton exige un tema AppCompat y la app usa Material: se le da su propio contexto. */
+    private fun botonCast() = MediaRouteButton(ContextThemeWrapper(this, R.style.Tema_Cast)).also {
+        CastButtonFactory.setUpMediaRouteButton(this, it)
+    }
+
+    private fun sesionCast(): CastSession? = castContext?.sessionManager?.currentCastSession
+
+    /** El volumen del gesto va a la tele salvo que el audio salga por el teléfono. */
+    private fun volumenTele() = enCast && !audioCelular
+
+    private fun chip(texto: String, accion: () -> Unit) = TextView(this).apply {
+        text = texto; setTextColor(Color.WHITE); textSize = 15f; gravity = Gravity.CENTER
+        setBackgroundResource(R.drawable.player_chip_bg)
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+        setOnClickListener { accion() }
+    }
+
+    private fun armarPanelCast(raiz: FrameLayout) {
+        textoCast = TextView(this).apply { setTextColor(Color.WHITE); textSize = 20f; gravity = Gravity.CENTER }
+        botonAudio = chip("") { alternarAudioCelular() }
+        textoRetraso = TextView(this).apply { setTextColor(Color.WHITE); textSize = 15f; gravity = Gravity.CENTER; minWidth = dp(150) }
+        filaRetraso = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(chip("−50") { cambiarRetraso(-50) })
+            addView(textoRetraso)
+            addView(chip("+50") { cambiarRetraso(50) })
+        }
+        panelCast = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; visibility = View.GONE
+            addView(textoCast)
+            addView(botonAudio, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(16) })
+            addView(filaRetraso, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
+        }
+        raiz.addView(panelCast, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(96) })
+    }
+
+    private fun actualizarPanel() {
+        textoCast.text = "Reproduciendo en ${sesionCast()?.castDevice?.friendlyName ?: "la tele"}"
+        botonAudio.text = if (audioCelular) "Audio en el celular: ACTIVADO (experimental)" else "Audio en el celular (experimental)"
+        filaRetraso.visibility = if (audioCelular) View.VISIBLE else View.GONE
+        textoRetraso.text = "Retraso del audio: $retrasoMs ms"
+        panelCast.visibility = if (enCast) View.VISIBLE else View.GONE
+    }
+
+    /** Pasa la lista actual a la tele, en el archivo y posición dados, y la deja al mando. */
+    private fun iniciarCast(idx: Int, pos: Long) {
+        val c = cast ?: return
+        val base = ServidorLocal.iniciar(applicationContext)
+        if (base == null) {
+            Toast.makeText(this, "Conéctate al Wi-Fi para enviar a la tele", Toast.LENGTH_LONG).show()
+            castContext?.sessionManager?.endCurrentSession(true)
+            return
+        }
+        ServidorLocal.limpiar()
+        val app = applicationContext
+        val preferidos = idiomasPreferidos(this)
+        val items = lista.zip(subsLista) { u, subs ->
+            val remoto = u.scheme == "http" || u.scheme == "https"
+            val servido = if (remoto) null else servidoDe(app, u)
+            val url = if (servido == null) u.toString() else ServidorLocal.registrar(u.lastPathSegment.orEmpty().substringAfterLast('.', "mp4"), servido)
+            val elegido = subElegido(subs, preferidos)
+            MediaItem.Builder().setUri(url).setMediaId(u.toString()).setMimeType(servido?.mime ?: MimeTypes.VIDEO_MP4)
+                .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(nombre(u)).build())
+                .setSubtitleConfigurations(subs.mapIndexed { i, (su, sh) ->
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(ServidorLocal.registrar("vtt", servidoSubtitulo(app, su))))
+                        .setMimeType(MimeTypes.TEXT_VTT).setLabel(sh.etiqueta ?: "Subtítulo").setLanguage(idiomaDe(sh.etiqueta))
+                        .setSelectionFlags(if (i == elegido) C.SELECTION_FLAG_DEFAULT else 0).build()
+                })
+                .build()
+        }
+        player.pause()
+        enCast = true
+        ultIdx = idx; ultPos = pos; ultJugando = true
+        c.setMediaItems(items, idx, pos)
+        c.playWhenReady = true
+        c.prepare()
+        vista.player = c
+        actualizarPanel()
+        handler.removeCallbacks(tic); handler.postDelayed(tic, 1000)
+    }
+
+    /** Vuelve al reproductor local donde iba la tele (según la última lectura: puede ir ~1 s atrás). */
+    private fun salirCast() {
+        if (!enCast) return
+        apagarAudioCelular()
+        handler.removeCallbacks(tic)
+        enCast = false
+        vista.player = player
+        actualizarPanel()
+        ServidorLocal.detener()
+        if (player.mediaItemCount > 0) {
+            ignorarSalto = true; handler.postDelayed({ ignorarSalto = false }, 500)
+            player.seekTo(ultIdx, ultPos)
+            player.prepare()
+            player.playWhenReady = ultJugando
+            lista.getOrNull(ultIdx)?.let { actual = it; titulo.text = nombre(it) }
+        }
+    }
+
+    private fun tick() {
+        val c = cast ?: return
+        if (!enCast) return
+        if (c.playbackState != Player.STATE_IDLE) {
+            ultIdx = c.currentMediaItemIndex; ultPos = c.currentPosition; ultJugando = c.playWhenReady
+        }
+        if (audioCelular) sincronizarAudio(c)
+    }
+
+    /** El ExoPlayer local sigue a la tele: mismo archivo, misma posición (± retraso) y mismo play/pausa. */
+    private fun sincronizarAudio(c: CastPlayer) {
+        val quiere = c.playbackState == Player.STATE_READY && c.playWhenReady
+        val objetivo = (c.currentPosition - retrasoMs).coerceAtLeast(0)
+        if (player.currentMediaItemIndex != c.currentMediaItemIndex) player.seekTo(c.currentMediaItemIndex, objetivo)
+        else if (abs(player.currentPosition - objetivo) > 120) player.seekTo(objetivo)
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        if (player.playWhenReady != quiere) player.playWhenReady = quiere
+    }
+
+    private fun alternarAudioCelular() {
+        val c = cast ?: return
+        if (audioCelular) { apagarAudioCelular(); actualizarPanel(); return }
+        audioCelular = true
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+        player.volume = 1f
+        runCatching { sesionCast()?.setMute(true) }
+        sincronizarAudio(c)
+        actualizarPanel()
+    }
+
+    private fun apagarAudioCelular() {
+        if (!audioCelular) return
+        audioCelular = false
+        player.pause()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+        runCatching { sesionCast()?.setMute(false) }
+    }
+
+    private fun cambiarRetraso(delta: Int) {
+        retrasoMs = (retrasoMs + delta).coerceIn(-5000, 5000)
+        castPrefs.edit().putInt("retraso", retrasoMs).apply()
+        actualizarPanel()
+        cast?.let { if (audioCelular) sincronizarAudio(it) }
     }
 
     /** Retoma donde quedó, salvo que ya casi haya terminado. */
     private fun guardarPosicion() {
         val u = actual ?: return
-        Vistos.registrar(this, u, player.currentPosition, player.duration.takeIf { it != C.TIME_UNSET } ?: 0, false)
+        Vistos.registrar(this, u, activo.currentPosition, activo.duration.takeIf { it != C.TIME_UNSET } ?: 0, false)
     }
 
     override fun onStop() {
         super.onStop()
         guardarPosicion()
-        player.pause()
+        if (!enCast) player.pause() // casteando, la tele sigue aunque se apague la pantalla
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        handler.removeCallbacks(tic)
+        cast?.let { it.setSessionAvailabilityListener(null); if (enCast) it.stop(); it.release() }
+        ServidorLocal.detener()
         player.release()
     }
 }
