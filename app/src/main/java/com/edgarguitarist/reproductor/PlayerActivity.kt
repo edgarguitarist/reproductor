@@ -103,9 +103,7 @@ class PlayerActivity : ComponentActivity() {
             override fun onPositionDiscontinuity(viejo: Player.PositionInfo, nuevo: Player.PositionInfo, razon: Int) {
                 if (viejo.mediaItemIndex == nuevo.mediaItemIndex) return
                 viejo.mediaItem?.mediaId?.let { id ->
-                    posiciones.edit().apply {
-                        if (razon == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) remove(id) else putLong(id, viejo.positionMs)
-                    }.apply()
+                    Vistos.registrar(this@PlayerActivity, Uri.parse(id), viejo.positionMs, 0, razon == Player.DISCONTINUITY_REASON_AUTO_TRANSITION)
                 }
                 val u = nuevo.mediaItem?.mediaId?.let(Uri::parse) ?: return
                 actual = u
@@ -113,6 +111,11 @@ class PlayerActivity : ComponentActivity() {
                 Historial.anotar(this@PlayerActivity, u)
                 val guardada = posiciones.getLong(u.toString(), 0)
                 if (guardada > 0 && nuevo.positionMs < 1000) player.seekTo(guardada)
+            }
+            override fun onPlaybackStateChanged(estado: Int) {
+                val u = actual ?: return
+                if (estado == Player.STATE_READY) Vistos.guardarDuracion(this@PlayerActivity, u, player.duration.takeIf { it != C.TIME_UNSET } ?: 0)
+                if (estado == Player.STATE_ENDED) Vistos.registrar(this@PlayerActivity, u, player.currentPosition, player.duration.takeIf { it != C.TIME_UNSET } ?: 0, true)
             }
             override fun onPlayerError(error: PlaybackException) {
                 val causa = generateSequence(error as Throwable) { it.cause }.last().message
@@ -386,12 +389,8 @@ class PlayerActivity : ComponentActivity() {
 
     /** Retoma donde quedó, salvo que ya casi haya terminado. */
     private fun guardarPosicion() {
-        val clave = actual?.toString() ?: return
-        val dur = player.duration
-        val pos = player.currentPosition
-        posiciones.edit().apply {
-            if (dur != C.TIME_UNSET && pos > dur - 10_000) remove(clave) else putLong(clave, pos)
-        }.apply()
+        val u = actual ?: return
+        Vistos.registrar(this, u, player.currentPosition, player.duration.takeIf { it != C.TIME_UNSET } ?: 0, false)
     }
 
     override fun onStop() {

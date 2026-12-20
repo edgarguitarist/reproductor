@@ -25,7 +25,10 @@ object Historial {
         }).toString()).apply()
     }
 
-    fun renombrar(ctx: Context, viejo: Uri, nuevo: Uri) = guardar(ctx, leer(ctx).map { if (it.uri == viejo) it.copy(uri = nuevo) else it })
+    fun renombrar(ctx: Context, viejo: Uri, nuevo: Uri) {
+        Vistos.renombrar(ctx, viejo, nuevo)
+        guardar(ctx, leer(ctx).map { if (it.uri == viejo) it.copy(uri = nuevo) else it })
+    }
 
     fun quitar(ctx: Context, uri: Uri) = guardar(ctx, leer(ctx).filter { it.uri != uri })
 
@@ -36,8 +39,5 @@ object Historial {
     }
 
     /** Fracción vista (0..1) si se sabe la duración; la posición la guarda el reproductor. */
-    fun progreso(ctx: Context, uri: Uri, duracion: Long): Float? {
-        val pos = ctx.getSharedPreferences("posiciones", Context.MODE_PRIVATE).getLong(uri.toString(), 0)
-        return if (pos > 0 && duracion > 0) (pos.toFloat() / duracion).coerceIn(0f, 1f) else null
-    }
+    fun progreso(ctx: Context, uri: Uri, duracion: Long): Float? = Vistos.estado(ctx, uri, duracion).fraccion
 }
