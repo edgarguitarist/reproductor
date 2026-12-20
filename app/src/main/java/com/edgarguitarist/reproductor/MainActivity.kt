@@ -1,5 +1,8 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.edgarguitarist.reproductor
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -12,34 +15,77 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+private val Naranja = Color(0xFFF97316)
+private val Fondo = Color(0xFF0E0E10)
+private val Tarjeta = Color(0xFF1B1B20)
+private val TextoSec = Color(0xFFA1A1AA)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { Surface(Modifier.fillMaxSize()) { Inicio() } } }
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Naranja, onPrimary = Color.Black, background = Fondo, surface = Fondo,
+                    surfaceVariant = Tarjeta, surfaceContainer = Color(0xFF151518), secondaryContainer = Color(0xFF3A2313),
+                    onSecondaryContainer = Naranja,
+                )
+            ) { Surface(Modifier.fillMaxSize()) { Inicio() } }
+        }
     }
 }
 
-fun reproducir(ctx: Context, uri: Uri) = ctx.startActivity(
-    Intent(ctx, PlayerActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-)
+fun reproducir(ctx: Context, uri: Uri) {
+    Historial.anotar(ctx, uri)
+    ctx.startActivity(Intent(ctx, PlayerActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+}
 
 private fun legible(bytes: Long): String = when {
     bytes >= 1L shl 30 -> "%.1f GB".format(bytes / (1L shl 30).toDouble())
@@ -47,35 +93,94 @@ private fun legible(bytes: Long): String = when {
     else -> "${bytes / 1024} KB"
 }
 
+private fun tiempo(ms: Long): String {
+    val s = ms / 1000
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}
+
+/** Dónde se está mirando dentro de un equipo de red. share vacío = la lista de carpetas compartidas. */
+private data class UbicacionRed(val servidor: Servidor, val share: String, val ruta: String) {
+    val titulo get() = listOf("\\\\" + servidor.host, share, ruta.replace('/', '\\')).filter { it.isNotEmpty() }.joinToString("\\")
+    fun arriba(): UbicacionRed? = when {
+        ruta.isNotEmpty() -> copy(ruta = ruta.substringBeforeLast('/', ""))
+        share.isNotEmpty() && servidor.share.isEmpty() -> copy(share = "")
+        else -> null
+    }
+    fun entrar(nombre: String) = if (share.isEmpty()) copy(share = nombre) else copy(ruta = if (ruta.isEmpty()) nombre else "$ruta/$nombre")
+    fun uri(nombre: String) = Smb.uri(servidor.host, share, "$ruta/$nombre")
+}
+
+private enum class Pestana { LOCAL, RED }
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Inicio() {
     val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("vista", Context.MODE_PRIVATE) }
+    var pestana by rememberSaveable { mutableStateOf(Pestana.LOCAL) }
+    var cuadricula by remember { mutableStateOf(prefs.getBoolean("cuadricula", false)) }
+    var carpeta by remember { mutableStateOf<CarpetaLocal?>(null) }
+    var red by remember { mutableStateOf<UbicacionRed?>(null) }
     var servidores by remember { mutableStateOf(Servidores.leer(ctx)) }
     var editando by remember { mutableStateOf<Servidor?>(null) }
     var nuevo by remember { mutableStateOf(false) }
     var pidiendoUrl by remember { mutableStateOf(false) }
-    var abierto by remember { mutableStateOf<Servidor?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    var marca by remember { mutableIntStateOf(0) } // sube al volver del reproductor: refresca progreso e historial
+    LifecycleResumeEffect(Unit) { marca++; onPauseOrDispose { } }
     val elegir = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { u -> reproducir(ctx, u) } }
 
-    abierto?.let { s -> Navegador(s) { abierto = null }; return }
+    val atras: (() -> Unit)? = when {
+        pestana == Pestana.LOCAL && carpeta != null -> { { carpeta = null } }
+        pestana == Pestana.RED && red != null -> { { red = red!!.arriba() } }
+        else -> null
+    }
+    BackHandler(enabled = atras != null) { atras?.invoke() }
     AvisoActualizacion()
 
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
-        Text("Reproductor", style = MaterialTheme.typography.headlineMedium)
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { elegir.launch(arrayOf("video/*", "audio/*")) }) { Text("Archivo") }
-            OutlinedButton(onClick = { pidiendoUrl = true }) { Text("URL") }
-            OutlinedButton(onClick = { nuevo = true }) { Text("+ Equipo de red") }
-        }
-        Spacer(Modifier.height(16.dp))
-        if (servidores.isEmpty()) Text(
-            "Agrega un equipo de la red (su IP o nombre) para navegar sus carpetas compartidas. Si junto al video hay un .srt con el mismo nombre, se carga solo.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(servidores) { s ->
-                Fila(s.titulo, if (s.usuario.isBlank()) "invitado" else s.usuario, onClick = { abierto = s }, onLongClick = { editando = s })
+    Scaffold(
+        containerColor = Fondo,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Fondo),
+                navigationIcon = { atras?.let { IconButton(onClick = it) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Atrás") } } },
+                title = {
+                    val t = when (pestana) {
+                        Pestana.LOCAL -> carpeta?.nombre ?: "Carpetas"
+                        Pestana.RED -> red?.titulo ?: "Red"
+                    }
+                    Text(t, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                },
+                actions = {
+                    IconButton(onClick = { cuadricula = !cuadricula; prefs.edit().putBoolean("cuadricula", cuadricula).apply() }) {
+                        Icon(if (cuadricula) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView, if (cuadricula) "Ver en lista" else "Ver en cuadrícula")
+                    }
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Más") }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem({ Text("Abrir archivo…") }, { menu = false; elegir.launch(arrayOf("video/*", "audio/*")) })
+                            DropdownMenuItem({ Text("Abrir URL…") }, { menu = false; pidiendoUrl = true })
+                            DropdownMenuItem({ Text("Agregar equipo de red…") }, { menu = false; nuevo = true })
+                        }
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            NavigationBar(containerColor = Color(0xFF151518)) {
+                NavigationBarItem(pestana == Pestana.LOCAL, { pestana = Pestana.LOCAL }, { Icon(Icons.Filled.PhoneAndroid, null) }, label = { Text("Local") })
+                NavigationBarItem(pestana == Pestana.RED, { pestana = Pestana.RED }, { Icon(Icons.Filled.Lan, null) }, label = { Text("Red") })
+            }
+        },
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (pestana) {
+                Pestana.LOCAL -> PantallaLocal(carpeta, cuadricula, marca) { carpeta = it }
+                Pestana.RED -> {
+                    val u = red
+                    if (u == null) Equipos(servidores, onAbrir = { red = UbicacionRed(it, it.share, "") }, onEditar = { editando = it }, onNuevo = { nuevo = true })
+                    else Navegador(u, cuadricula, marca) { red = it }
+                }
             }
         }
     }
@@ -84,7 +189,7 @@ private fun Inicio() {
         inicial = editando,
         onGuardar = { s ->
             servidores = servidores.filter { it != editando } + s
-            Servidores.guardar(ctx, servidores); nuevo = false; editando = null
+            Servidores.guardar(ctx, servidores); nuevo = false; editando = null; pestana = Pestana.RED
         },
         onBorrar = editando?.let { e -> { servidores = servidores - e; Servidores.guardar(ctx, servidores); editando = null } },
         onCerrar = { nuevo = false; editando = null },
@@ -100,75 +205,228 @@ private fun Inicio() {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+// ---------- Local ----------
+
 @Composable
-private fun Fila(titulo: String, detalle: String?, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
-    Card(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
-        Column(Modifier.padding(14.dp)) {
-            Text(titulo, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            detalle?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+private fun PantallaLocal(carpeta: CarpetaLocal?, cuadricula: Boolean, marca: Int, onCarpeta: (CarpetaLocal?) -> Unit) {
+    val ctx = LocalContext.current
+    var permiso by remember { mutableStateOf(Local.tienePermiso(ctx)) }
+    var carpetas by remember { mutableStateOf<List<CarpetaLocal>?>(null) }
+    val pedirViejo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permiso = it }
+    LifecycleResumeEffect(Unit) { permiso = Local.tienePermiso(ctx); onPauseOrDispose { } }
+    LaunchedEffect(permiso, marca) {
+        if (permiso) carpetas = withContext(Dispatchers.IO) { runCatching { Local.carpetas(ctx) }.getOrDefault(emptyList()) }
+    }
+
+    if (!permiso) {
+        Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Filled.FolderOpen, null, Modifier.size(72.dp), tint = Naranja)
+            Spacer(Modifier.height(16.dp))
+            Text("Para ver los videos del teléfono y cargar sus subtítulos .srt, la app necesita acceso a los archivos.", color = TextoSec)
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = {
+                val i = Local.intentPermiso(ctx)
+                if (i != null) ctx.startActivity(i) else pedirViejo.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }) { Text("Permitir acceso") }
+        }
+        return
+    }
+
+    val lista = carpetas
+    val historial = remember(marca) { Historial.leer(ctx) }
+    if (lista == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
+
+    if (carpeta == null) {
+        Rejilla(cuadricula) {
+            if (historial.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { SeguirViendo(historial, marca) }
+            if (lista.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("No hay videos ni audios en el teléfono.", color = TextoSec, modifier = Modifier.padding(16.dp)) }
+            items(lista, key = { it.ruta }) { c ->
+                val n = c.medios.count(Medio::video)
+                val detalle = (if (n > 0) "$n video${if (n == 1) "" else "s"}" else "${c.medios.size} audio${if (c.medios.size == 1) "" else "s"}") + " · " + legible(c.tamano)
+                FilaCarpeta(c.nombre, detalle, cuadricula) { onCarpeta(c) }
+            }
+        }
+    } else {
+        Rejilla(cuadricula) {
+            items(carpeta.medios, key = { it.ruta }) { m ->
+                FilaArchivo(m.nombre, legible(m.tamano), m.uri, m.video, m.duracion, cuadricula, marca) { reproducir(ctx, m.uri) }
+            }
         }
     }
 }
 
 @Composable
-private fun Navegador(s: Servidor, onSalir: () -> Unit) {
+private fun SeguirViendo(historial: List<Visto>, marca: Int) {
     val ctx = LocalContext.current
-    var share by remember { mutableStateOf(s.share) } // vacío = la lista de carpetas compartidas del equipo
-    var ruta by remember { mutableStateOf("") }
-    var entradas by remember { mutableStateOf<List<Entrada>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var intento by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(share, ruta, intento) {
-        entradas = null; error = null
-        try {
-            entradas = withContext(Dispatchers.IO) {
-                if (share.isEmpty()) Smb.compartidas(ctx, s.host).map { Entrada(it, true, 0) }
-                else Smb.listar(ctx, s.host, share, ruta).filter { it.carpeta || esMedia(it.nombre) }
-            }
-        } catch (e: Exception) {
-            android.util.Log.w("Reproductor", "No se pudo listar ${s.titulo}\\$ruta", e)
-            error = generateSequence(e as Throwable) { it.cause }.last().let { it.message ?: it.javaClass.simpleName }
-        }
-    }
-    val subir = {
-        when {
-            ruta.isNotEmpty() -> ruta = ruta.substringBeforeLast('/', "")
-            share.isNotEmpty() && s.share.isEmpty() -> share = ""
-            else -> onSalir()
-        }
-    }
-    BackHandler(onBack = subir)
-
-    Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = subir) { Text("‹ Atrás") }
-            Text(
-                listOf("\\\\" + s.host, share, ruta.replace('/', '\\')).filter { it.isNotEmpty() }.joinToString("\\"),
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        val lista = entradas
-        when {
-            error != null -> Column {
-                Text("No se pudo abrir: $error", color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = { intento++ }) { Text("Reintentar") }
-            }
-            lista == null -> CircularProgressIndicator()
-            lista.isEmpty() -> Text(if (share.isEmpty()) "El equipo no comparte ninguna carpeta." else "No hay carpetas ni archivos de audio o video.")
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(lista) { e ->
-                    if (e.carpeta) Fila("📁 ${e.nombre}", null, onClick = {
-                        if (share.isEmpty()) share = e.nombre else ruta = if (ruta.isEmpty()) e.nombre else "$ruta/${e.nombre}"
-                    })
-                    else Fila(e.nombre, legible(e.tamano), onClick = { reproducir(ctx, Smb.uri(s.host, share, "$ruta/${e.nombre}")) })
+    Column(Modifier.padding(bottom = 8.dp)) {
+        Text("Seguir viendo", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(historial, key = { it.uri.toString() }) { v ->
+                Column(Modifier.width(168.dp).clip(RoundedCornerShape(10.dp)).combinedClickable(onClick = { reproducir(ctx, v.uri) }, onLongClick = { Historial.quitar(ctx, v.uri) })) {
+                    Portada(v.uri, esVideo(v.nombre), Modifier.fillMaxWidth().aspectRatio(16f / 9), 0, marca)
+                    Text(v.nombre, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
                 }
             }
         }
     }
 }
+
+// ---------- Red ----------
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Equipos(servidores: List<Servidor>, onAbrir: (Servidor) -> Unit, onEditar: (Servidor) -> Unit, onNuevo: () -> Unit) {
+    LazyVerticalGrid(GridCells.Adaptive(112.dp), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        items(servidores) { s ->
+            Equipo(Icons.Filled.Computer, Tarjeta, Naranja, s.share.ifEmpty { s.host }, if (s.share.isEmpty()) null else s.host,
+                Modifier.combinedClickable(onClick = { onAbrir(s) }, onLongClick = { onEditar(s) }))
+        }
+        item { Equipo(Icons.Filled.Add, Naranja, Color.Black, "Agregar", null, Modifier.combinedClickable(onClick = onNuevo)) }
+        if (servidores.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+            Text("Agrega tu PC o NAS con su IP (por ejemplo 192.168.100.149) y tu usuario de Windows. Mantén pulsado un equipo para editarlo.", color = TextoSec)
+        }
+    }
+}
+
+@Composable
+private fun Equipo(icono: ImageVector, fondo: Color, tinte: Color, nombre: String, detalle: String?, modifier: Modifier) {
+    Column(modifier.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(76.dp).clip(CircleShape).background(fondo), contentAlignment = Alignment.Center) {
+            Icon(icono, null, Modifier.size(38.dp), tint = tinte)
+        }
+        Text(nombre, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+        detalle?.let { Text(it, maxLines = 1, fontSize = 12.sp, color = TextoSec) }
+    }
+}
+
+@Composable
+private fun Navegador(u: UbicacionRed, cuadricula: Boolean, marca: Int, onIr: (UbicacionRed?) -> Unit) {
+    val ctx = LocalContext.current
+    var entradas by remember { mutableStateOf<List<Entrada>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var intento by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(u, intento) {
+        entradas = null; error = null
+        try {
+            entradas = withContext(Dispatchers.IO) {
+                if (u.share.isEmpty()) Smb.compartidas(ctx, u.servidor.host).map { Entrada(it, true, 0) }
+                else Smb.listar(ctx, u.servidor.host, u.share, u.ruta).filter { it.carpeta || esMedia(it.nombre) }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("Reproductor", "No se pudo listar ${u.titulo}", e)
+            error = generateSequence(e as Throwable) { it.cause }.last().let { it.message ?: it.javaClass.simpleName }
+        }
+    }
+
+    val lista = entradas
+    when {
+        error != null -> Column(Modifier.padding(16.dp)) {
+            Text("No se pudo abrir: $error", color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { intento++ }) { Text("Reintentar") }
+        }
+        lista == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        lista.isEmpty() -> Text(
+            if (u.share.isEmpty()) "El equipo no comparte ninguna carpeta." else "No hay carpetas ni archivos de audio o video.",
+            color = TextoSec, modifier = Modifier.padding(16.dp),
+        )
+        else -> Rejilla(cuadricula) {
+            items(lista, key = { it.nombre }) { e ->
+                if (e.carpeta) FilaCarpeta(e.nombre, null, cuadricula) { onIr(u.entrar(e.nombre)) }
+                else {
+                    val uri = u.uri(e.nombre)
+                    FilaArchivo(e.nombre, legible(e.tamano), uri, esVideo(e.nombre), 0, cuadricula, marca) { reproducir(ctx, uri) }
+                }
+            }
+        }
+    }
+}
+
+// ---------- Piezas comunes ----------
+
+/** Lista (1 columna) o cuadrícula (2 en vertical, más si hay espacio). */
+@Composable
+private fun Rejilla(cuadricula: Boolean, contenido: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit) {
+    LazyVerticalGrid(
+        columns = if (cuadricula) GridCells.Adaptive(160.dp) else GridCells.Fixed(1),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (cuadricula) 14.dp else 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        content = contenido,
+    )
+}
+
+@Composable
+private fun FilaCarpeta(nombre: String, detalle: String?, cuadricula: Boolean, onClick: () -> Unit) {
+    if (cuadricula) {
+        Column(Modifier.clip(RoundedCornerShape(10.dp)).combinedClickableSimple(onClick)) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 10).clip(RoundedCornerShape(10.dp)).background(Tarjeta), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Folder, null, Modifier.size(56.dp), tint = Naranja)
+            }
+            Text(nombre, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+            detalle?.let { Text(it, fontSize = 12.sp, color = TextoSec, maxLines = 1) }
+        }
+    } else {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickableSimple(onClick).padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 64.dp, height = 52.dp).clip(RoundedCornerShape(8.dp)).background(Tarjeta), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Folder, null, Modifier.size(34.dp), tint = Naranja)
+            }
+            Column(Modifier.padding(start = 14.dp)) {
+                Text(nombre, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp)
+                detalle?.let { Text(it, fontSize = 13.sp, color = TextoSec) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilaArchivo(nombre: String, detalle: String, uri: Uri, video: Boolean, duracion: Long, cuadricula: Boolean, marca: Int, onClick: () -> Unit) {
+    if (cuadricula) {
+        Column(Modifier.clip(RoundedCornerShape(10.dp)).combinedClickableSimple(onClick)) {
+            Portada(uri, video, Modifier.fillMaxWidth().aspectRatio(16f / 9), duracion, marca)
+            Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+            Text(detalle, fontSize = 12.sp, color = TextoSec)
+        }
+    } else {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickableSimple(onClick).padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Portada(uri, video, Modifier.width(132.dp).aspectRatio(16f / 9), duracion, marca)
+            Column(Modifier.padding(start = 14.dp)) {
+                Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
+                Text(detalle, fontSize = 13.sp, color = TextoSec)
+            }
+        }
+    }
+}
+
+/** Miniatura con la duración abajo a la derecha y una barrita de lo ya visto. */
+@Composable
+private fun Portada(uri: Uri, video: Boolean, modifier: Modifier, duracionConocida: Long, marca: Int) {
+    val ctx = LocalContext.current
+    val clave = uri.toString()
+    var imagen by remember(clave) { mutableStateOf(Miniaturas.enMemoria(clave)) }
+    var duracion by remember(clave) { mutableLongStateOf(duracionConocida.takeIf { it > 0 } ?: Miniaturas.duracion(ctx, clave)) }
+    LaunchedEffect(clave) {
+        if (imagen == null) imagen = Miniaturas.obtener(ctx, uri)
+        if (duracion == 0L) duracion = Miniaturas.duracion(ctx, clave)
+    }
+    val progreso = remember(clave, duracion, marca) { Historial.progreso(ctx, uri, duracion) }
+    Box(modifier.clip(RoundedCornerShape(8.dp)).background(Tarjeta)) {
+        val img = imagen
+        if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Icon(if (video) Icons.Filled.Movie else Icons.Filled.MusicNote, null, Modifier.size(32.dp).align(Alignment.Center), tint = TextoSec)
+        if (duracion > 0) Text(
+            tiempo(duracion), fontSize = 11.sp, color = Color.White,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).background(Color(0xB0000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+        )
+        progreso?.let {
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x66FFFFFF)))
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(it).height(3.dp).background(Naranja))
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.combinedClickableSimple(onClick: () -> Unit) = combinedClickable(onClick = onClick)
 
 @Composable
 private fun DialogoServidor(inicial: Servidor?, onGuardar: (Servidor) -> Unit, onBorrar: (() -> Unit)?, onCerrar: () -> Unit) {
@@ -182,13 +440,13 @@ private fun DialogoServidor(inicial: Servidor?, onGuardar: (Servidor) -> Unit, o
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(host, { host = it.trim() }, label = { Text("PC o IP (192.168.1.10)") }, singleLine = true)
-                OutlinedTextField(share, { share = it.trim().trim('\\', '/') }, label = { Text("Carpeta compartida (opcional)") }, singleLine = true)
                 OutlinedTextField(usuario, { usuario = it }, label = { Text("Usuario (vacío = invitado)") }, singleLine = true)
                 OutlinedTextField(
                     clave, { clave = it }, label = { Text("Contraseña") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
+                OutlinedTextField(share, { share = it.trim().trim('\\', '/') }, label = { Text("Carpeta compartida (opcional)") }, singleLine = true)
             }
         },
         confirmButton = {

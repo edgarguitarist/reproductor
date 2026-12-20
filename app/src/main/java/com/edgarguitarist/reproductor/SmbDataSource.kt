@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
@@ -113,7 +114,14 @@ class Fuente(ctx: Context) : DataSource {
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val fuente = if (dataSpec.uri.scheme == "smb") smb else resto
+        val uri = dataSpec.uri
+        val fuente = when {
+            uri.scheme == "smb" -> smb
+            // Un .srt del teléfono: se lee entero y se pasa a UTF-8, igual que los de red.
+            uri.scheme == "file" && uri.path.orEmpty().endsWith(".srt", true) ->
+                ByteArrayDataSource(aUtf8(java.io.File(uri.path!!).readBytes()))
+            else -> resto
+        }
         actual = fuente
         return fuente.open(dataSpec)
     }
