@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.SelectAll
@@ -118,7 +119,11 @@ private fun abrir(ctx: Context, elegido: Uri, carpeta: List<Uri>) {
     else {
         // Lo que sigue es del mismo tipo: tras un video, otro video; tras un audio, otro audio.
         val video = esVideo(nombreDe(elegido))
-        reproducir(ctx, elegido, carpeta.filter { nombreDe(it).let { n -> esReproducible(n) && esVideo(n) == video } })
+        val misma = carpeta.filter { nombreDe(it).let { n -> esReproducible(n) && esVideo(n) == video } }
+        // La lista viaja por un Intent (tope ~1 MB): en "Todos los archivos" se manda una ventana alrededor del elegido.
+        val i = misma.indexOf(elegido).coerceAtLeast(0)
+        val desde = maxOf(0, i - 100)
+        reproducir(ctx, elegido, misma.subList(desde, minOf(misma.size, desde + 800)))
     }
 }
 
@@ -175,12 +180,11 @@ private class ItemLocal(val ruta: String, val nombre: String, val carpeta: Boole
 @Composable
 private fun Inicio() {
     val ctx = LocalContext.current
-    val prefs = remember { ctx.getSharedPreferences("vista", Context.MODE_PRIVATE) }
     var pestana by rememberSaveable { mutableStateOf(Pestana.LOCAL) }
-    var cuadricula by remember { mutableStateOf(prefs.getBoolean("cuadricula", false)) }
-    var orden by remember { mutableStateOf(Orden(Criterio.entries[prefs.getInt("orden", 0)], prefs.getBoolean("orden_desc", false))) }
-    val ordenar = { o: Orden -> orden = o; prefs.edit().putInt("orden", o.criterio.ordinal).putBoolean("orden_desc", o.descendente).apply() }
-    var menuOrden by remember { mutableStateOf(false) }
+    var vista by remember { mutableStateOf(VistaPrefs.leer(ctx)) }
+    var panel by remember { mutableStateOf(false) }
+    val raizArbol = remember { android.os.Environment.getExternalStorageDirectory().path }
+    var rutaArbol by remember { mutableStateOf(raizArbol) }
     var carpeta by remember { mutableStateOf<CarpetaLocal?>(null) }
     var red by remember { mutableStateOf<UbicacionRed?>(null) }
     var servidores by remember { mutableStateOf(Servidores.leer(ctx)) }
@@ -196,13 +200,14 @@ private fun Inicio() {
     var cmd by remember { mutableStateOf<Cmd?>(null) }
     var totalSel by remember { mutableIntStateOf(0) }
     var menuSel by remember { mutableStateOf(false) }
-    LaunchedEffect(pestana, carpeta, red) { seleccion = emptySet() }
+    LaunchedEffect(pestana, carpeta, red, rutaArbol, vista.modo) { seleccion = emptySet() }
     val sel = Sel(seleccion, { seleccion = it }, cmd, { cmd = null }, { totalSel = it })
     val enSel = seleccion.isNotEmpty() && (pestana == Pestana.LOCAL || pestana == Pestana.RED)
 
     val atras: (() -> Unit)? = when {
         enSel -> { { seleccion = emptySet() } }
-        pestana == Pestana.LOCAL && carpeta != null -> { { carpeta = null } }
+        pestana == Pestana.LOCAL && vista.modo == ModoVista.CARPETAS && carpeta != null -> { { carpeta = null } }
+        pestana == Pestana.LOCAL && vista.modo == ModoVista.ARBOL && rutaArbol != raizArbol -> { { rutaArbol = rutaArbol.substringBeforeLast('/').ifEmpty { raizArbol } } }
         pestana == Pestana.RED && red != null -> { { red = red!!.arriba() } }
         else -> null
     }
@@ -221,7 +226,11 @@ private fun Inicio() {
                 },
                 title = {
                     val t = if (enSel) (if (seleccion.size == 1) "1 seleccionado" else "${seleccion.size} seleccionados") else when (pestana) {
-                        Pestana.LOCAL -> carpeta?.nombre ?: "Carpetas"
+                        Pestana.LOCAL -> when (vista.modo) {
+                            ModoVista.CARPETAS -> carpeta?.nombre ?: "Carpetas"
+                            ModoVista.TODOS -> "Todos los archivos"
+                            ModoVista.ARBOL -> if (rutaArbol == raizArbol) "Teléfono" else rutaArbol.substringAfterLast('/')
+                        }
                         Pestana.RED -> red?.titulo ?: "Red"
                         Pestana.TRANSFERENCIAS -> "Transferencias"
                         Pestana.AJUSTES -> "Ajustes"
@@ -251,23 +260,8 @@ private fun Inicio() {
                         return@TopAppBar
                     }
                     val explorando = pestana == Pestana.LOCAL || pestana == Pestana.RED
-                    if (explorando) Box {
-                        IconButton(onClick = { menuOrden = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Ordenar") }
-                        DropdownMenu(menuOrden, { menuOrden = false }) {
-                            Text("Ordenar por", fontSize = 13.sp, color = TextoSec, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                            for (c in Criterio.entries) DropdownMenuItem(
-                                { Text(c.texto) }, { ordenar(orden.copy(criterio = c)); menuOrden = false },
-                                leadingIcon = { if (orden.criterio == c) Icon(Icons.Filled.Check, null, tint = Naranja) else Spacer(Modifier.size(24.dp)) },
-                            )
-                            HorizontalDivider()
-                            for ((desc, texto) in listOf(false to "Ascendente", true to "Descendente")) DropdownMenuItem(
-                                { Text(texto) }, { ordenar(orden.copy(descendente = desc)); menuOrden = false },
-                                leadingIcon = { if (orden.descendente == desc) Icon(Icons.Filled.Check, null, tint = Naranja) else Spacer(Modifier.size(24.dp)) },
-                            )
-                        }
-                    }
-                    if (explorando) IconButton(onClick = { cuadricula = !cuadricula; prefs.edit().putBoolean("cuadricula", cuadricula).apply() }) {
-                        Icon(if (cuadricula) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView, if (cuadricula) "Ver en lista" else "Ver en cuadrícula")
+                    if (explorando) IconButton(onClick = { vista = vista.copy(imagenes = Ajustes.mostrarImagenes(ctx)); panel = true }) {
+                        Icon(Icons.Filled.Tune, "Vista")
                     }
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Más") }
@@ -302,16 +296,24 @@ private fun Inicio() {
                 Pestana.TRANSFERENCIAS -> PantallaTransferencias()
                 Pestana.AJUSTES -> PantallaAjustes()
                 Pestana.ACERCA -> PantallaAcerca { Actualizador.olvidarOmision(ctx); revisarActualizacion++ }
-                Pestana.LOCAL -> PantallaLocal(carpeta, cuadricula, orden, marca, sel) { carpeta = it }
+                Pestana.LOCAL -> PantallaLocal(carpeta, vista, rutaArbol, marca, sel, onCarpeta = { carpeta = it }, onArbol = { rutaArbol = it })
                 Pestana.RED -> {
                     val u = red
                     if (u == null) Equipos(servidores, onAbrir = { red = UbicacionRed(it, it.share, "") }, onEditar = { editando = it }, onNuevo = { nuevo = true })
-                    else Navegador(u, cuadricula, orden, marca, sel) { red = it }
+                    else Navegador(u, vista, marca, sel) { red = it }
                 }
             }
         }
     }
 
+    if (panel) PanelVista(
+        vista, local = pestana == Pestana.LOCAL, red = pestana == Pestana.RED, onCancelar = { panel = false },
+        onHecho = { n ->
+            panel = false
+            if (n.modo != vista.modo) { carpeta = null; rutaArbol = raizArbol }
+            VistaPrefs.guardar(ctx, n); vista = n
+        },
+    )
     if (nuevo || editando != null) DialogoServidor(
         inicial = editando,
         onGuardar = { s ->
@@ -335,7 +337,9 @@ private fun Inicio() {
 // ---------- Local ----------
 
 @Composable
-private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, orden: Orden, marca: Int, sel: Sel, onCarpeta: (CarpetaLocal?) -> Unit) {
+private fun PantallaLocal(
+    carpetaElegida: CarpetaLocal?, vista: Vista, rutaArbol: String, marca: Int, sel: Sel, onCarpeta: (CarpetaLocal?) -> Unit, onArbol: (String) -> Unit,
+) {
     val ctx = LocalContext.current
     var permiso by remember { mutableStateOf(Local.tienePermiso(ctx)) }
     var carpetas by remember { mutableStateOf<List<CarpetaLocal>?>(null) }
@@ -348,7 +352,7 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
     val alcance = rememberCoroutineScope() // con la pantalla, no con el diálogo: cerrarlo no debe cancelar el refresco
     val pedirViejo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permiso = it }
     LifecycleResumeEffect(Unit) { permiso = Local.tienePermiso(ctx); onPauseOrDispose { } }
-    LaunchedEffect(permiso, marca, recarga) {
+    LaunchedEffect(permiso, marca, recarga, vista.imagenes) {
         if (permiso) carpetas = withContext(Dispatchers.IO) {
             val conImagenes = Ajustes.mostrarImagenes(ctx)
             runCatching { Local.carpetas(ctx) }.getOrDefault(emptyList())
@@ -370,12 +374,31 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
         return
     }
 
-    val lista = carpetas?.ordenadoPor(orden, { it.nombre }, { it.modificado }, { it.tamano }, { it.duracion })
+    val orden = vista.orden
+    val cuadricula = vista.cuadricula
+    val campos = vista.campos
+    val modo = vista.modo
+    val lista = carpetas?.ordenadoPor(orden, { it.nombre }, { it.modificado }, { it.tamano }, { it.duracion }, ruta = { it.ruta })
     val historial = remember(marca) { Historial.leer(ctx) }
     if (lista == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
     // Tras mover o volver del reproductor la lista se recarga: se busca la misma carpeta con sus datos nuevos.
-    val carpeta = carpetaElegida?.let { e -> lista.find { it.ruta == e.ruta } ?: e.copy(medios = emptyList()) }
-    val items = if (carpeta == null) lista.map { ItemLocal(it.ruta, it.nombre, true) } else carpeta.medios.map { ItemLocal(it.ruta, it.nombre, false) }
+    val carpeta = if (modo != ModoVista.CARPETAS) null else carpetaElegida?.let { e -> lista.find { it.ruta == e.ruta } ?: e.copy(medios = emptyList()) }
+    val todosMedios = remember(carpetas) { carpetas.orEmpty().flatMap { it.medios } }
+    val raizLista = modo == ModoVista.CARPETAS && carpeta == null
+    // Árbol: las subcarpetas de la ruta actual salen de las rutas de MediaStore, sin recorrer el disco.
+    val hijos = remember(todosMedios, rutaArbol, modo) { if (modo == ModoVista.ARBOL) hijosArbol(todosMedios, rutaArbol) else null }
+    val subs = remember(hijos, orden) {
+        hijos?.first.orEmpty().ordenadoPor(orden, { it.nombre }, { it.modificado }, { it.tamano }, { it.duracion }, ruta = { it.ruta })
+    }
+    val medios = remember(todosMedios, hijos, carpeta, modo, orden, marca, refrescoVistos) {
+        when (modo) {
+            ModoVista.CARPETAS -> carpeta?.medios.orEmpty()
+            ModoVista.TODOS -> todosMedios
+            ModoVista.ARBOL -> hijos?.second.orEmpty()
+        }.ordenarMedios(ctx, orden)
+    }
+    val items = if (raizLista) lista.map { ItemLocal(it.ruta, it.nombre, true) }
+    else subs.map { ItemLocal(it.ruta, it.nombre, true) } + medios.map { ItemLocal(it.ruta, it.nombre, false) }
     SideEffect { sel.total(items.size) }
     LaunchedEffect(sel.cmd) {
         val c = sel.cmd ?: return@LaunchedEffect
@@ -385,9 +408,10 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
         if (elegidos.isEmpty()) return@LaunchedEffect
         if (c == Cmd.COMPARTIR) compartir(ctx, elegidos.filter { !it.carpeta }.map { java.io.File(it.ruta) })
         else if (c == Cmd.VISTO || c == Cmd.NO_VISTO) {
-            // En la lista de carpetas se marca todo lo reproducible de adentro.
+            // En la lista de carpetas se marca todo lo reproducible de adentro (en el árbol, también de las subcarpetas).
             val uris = elegidos.flatMap { e ->
                 if (!e.carpeta) listOf(Uri.fromFile(java.io.File(e.ruta)))
+                else if (modo == ModoVista.ARBOL) todosMedios.filter { !it.imagen && it.ruta.startsWith(e.ruta + "/") }.map { it.uri }
                 else lista.find { it.ruta == e.ruta }?.medios.orEmpty().filter { !it.imagen }.map { it.uri }
             }
             uris.forEach { Vistos.marcar(ctx, it, c == Cmd.VISTO) }
@@ -395,7 +419,7 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
         } else { objetivo = elegidos; dialogo = c }
     }
 
-    if (carpeta == null) {
+    if (raizLista) {
         Rejilla(cuadricula) {
             if (historial.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { SeguirViendo(historial, marca) }
             if (lista.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("No hay videos, audios ni imágenes en el teléfono.", color = TextoSec, modifier = Modifier.padding(16.dp)) }
@@ -409,17 +433,24 @@ private fun PantallaLocal(carpetaElegida: CarpetaLocal?, cuadricula: Boolean, or
             }
         }
     } else {
-        val nombres by produceState(emptyList<String>(), carpeta.ruta) {
-            value = withContext(Dispatchers.IO) { java.io.File(carpeta.ruta).list()?.toList().orEmpty() }
+        val dirs = remember(medios) { medios.map { it.ruta.substringBeforeLast('/') }.distinct() }
+        val nombresPorDir by produceState(emptyMap<String, List<String>>(), dirs, marca, campos.subtitulos) {
+            value = if (!campos.subtitulos) emptyMap() else withContext(Dispatchers.IO) { dirs.associateWith { java.io.File(it).list()?.toList().orEmpty() } }
         }
-        val medios = carpeta.medios.ordenadoPor(orden, { it.nombre }, { it.modificado }, { it.tamano }, { it.duracion })
         val uris = medios.map { it.uri }
-        if (medios.isEmpty()) Text("La carpeta quedó vacía.", color = TextoSec, modifier = Modifier.padding(16.dp))
+        if (medios.isEmpty() && subs.isEmpty()) Text(if (modo == ModoVista.CARPETAS) "La carpeta quedó vacía." else "No hay archivos aquí.", color = TextoSec, modifier = Modifier.padding(16.dp))
         Rejilla(cuadricula) {
+            items(subs, key = { it.ruta }) { c ->
+                FilaCarpeta(
+                    c.nombre, "${c.cantidad} archivo${if (c.cantidad == 1) "" else "s"} · ${legible(c.tamano)}", cuadricula, c.ruta in sel.marcados,
+                    onLongClick = { sel.alternar(c.ruta) },
+                ) { if (sel.activa) sel.alternar(c.ruta) else onArbol(c.ruta) }
+            }
             items(medios, key = { it.ruta }) { m ->
                 FilaArchivo(
-                    m.nombre, legible(m.tamano), m.uri, m.video, m.duracion, formatosSubtitulos(m.nombre, nombres), cuadricula, marca + refrescoVistos,
-                    version = "${m.tamano}-${m.modificado}", modificado = m.modificado, seleccionado = m.ruta in sel.marcados, onLongClick = { sel.alternar(m.ruta) },
+                    m.nombre, m.tamano, m.uri, m.video, m.duracion, formatosSubtitulos(m.nombre, nombresPorDir[m.ruta.substringBeforeLast('/')].orEmpty()), cuadricula,
+                    marca + refrescoVistos, campos, version = "${m.tamano}-${m.modificado}", modificado = m.modificado, ancho = m.ancho, alto = m.alto,
+                    seleccionado = m.ruta in sel.marcados, onLongClick = { sel.alternar(m.ruta) },
                 ) { if (sel.activa) sel.alternar(m.ruta) else abrir(ctx, m.uri, uris) }
             }
         }
@@ -588,8 +619,11 @@ private fun Equipo(icono: ImageVector, fondo: Color, tinte: Color, nombre: Strin
 }
 
 @Composable
-private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca: Int, sel: Sel, onIr: (UbicacionRed?) -> Unit) {
+private fun Navegador(u: UbicacionRed, vista: Vista, marca: Int, sel: Sel, onIr: (UbicacionRed?) -> Unit) {
     val ctx = LocalContext.current
+    val orden = vista.orden
+    val cuadricula = vista.cuadricula
+    val campos = vista.campos
     var entradas by remember { mutableStateOf<List<Entrada>?>(null) }
     var nombres by remember { mutableStateOf(emptyList<String>()) } // todo el directorio, para ver qué subtítulos hay
     var error by remember { mutableStateOf<String?>(null) }
@@ -601,7 +635,7 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
     val pedirNotificaciones = rememberPedirNotificaciones()
     val alcance = rememberCoroutineScope() // con la pantalla, no con el diálogo: cerrarlo no debe cancelar el refresco
 
-    LaunchedEffect(u, intento) {
+    LaunchedEffect(u, intento, vista.imagenes) {
         entradas = null; error = null
         try {
             val todas = withContext(Dispatchers.IO) {
@@ -618,11 +652,14 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
     }
 
     val lista = entradas?.let { todas ->
-        val (dirs, archivos) = todas.partition { it.carpeta }
-        dirs.ordenadoPor(orden, { it.nombre }, { it.modificado }, { 0L }, { 0L }) +
-            archivos.ordenadoPor(orden, { it.nombre }, { it.modificado }, { it.tamano }, {
-                Miniaturas.duracion(ctx, claveMiniatura(u.uri(it.nombre), "${it.tamano}-${it.modificado}"))
-            })
+        fun ord(l: List<Entrada>) = l.ordenadoPor(
+            orden, { it.nombre }, { it.modificado }, { if (it.carpeta) 0 else it.tamano },
+            { if (it.carpeta) 0 else Miniaturas.duracion(ctx, claveMiniatura(u.uri(it.nombre), "${it.tamano}-${it.modificado}")) },
+            tiempo = { if (it.carpeta) 0 else Vistos.posicion(ctx, u.uri(it.nombre)) },
+            estado = { if (it.carpeta || esImagen(it.nombre)) 1 else Vistos.estado(ctx, u.uri(it.nombre), 0, it.modificado).avance.ordinal },
+            tipo = { if (it.carpeta) "" else it.nombre.substringAfterLast('.', "") }, ruta = { it.nombre },
+        )
+        if (vista.carpetasPrimero) todas.partition { it.carpeta }.let { (d, a) -> ord(d) + ord(a) } else ord(todas)
     }
     val uris = lista.orEmpty().filter { !it.carpeta }.map { u.uri(it.nombre) }
     val items = if (u.share.isEmpty()) emptyList() else lista.orEmpty()
@@ -656,7 +693,7 @@ private fun Navegador(u: UbicacionRed, cuadricula: Boolean, orden: Orden, marca:
                 else {
                     val uri = u.uri(e.nombre)
                     FilaArchivo(
-                        e.nombre, legible(e.tamano), uri, esVideo(e.nombre), 0, formatosSubtitulos(e.nombre, nombres), cuadricula, marca + refrescoVistos,
+                        e.nombre, e.tamano, uri, esVideo(e.nombre), 0, formatosSubtitulos(e.nombre, nombres), cuadricula, marca + refrescoVistos, campos,
                         version = "${e.tamano}-${e.modificado}", modificado = e.modificado, seleccionado = e.nombre in sel.marcados, onLongClick = { sel.alternar(e.nombre) },
                     ) { if (sel.activa) sel.alternar(e.nombre) else abrir(ctx, uri, uris) }
                 }
@@ -752,28 +789,53 @@ private fun FilaCarpeta(nombre: String, detalle: String?, cuadricula: Boolean, s
 
 @Composable
 private fun FilaArchivo(
-    nombre: String, detalle: String, uri: Uri, video: Boolean, duracion: Long, subs: List<String>, cuadricula: Boolean, marca: Int,
-    version: String = "", seleccionado: Boolean = false, modificado: Long = 0, onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
+    nombre: String, tamano: Long, uri: Uri, video: Boolean, duracion: Long, subs: List<String>, cuadricula: Boolean, marca: Int, campos: Campos,
+    version: String = "", seleccionado: Boolean = false, modificado: Long = 0, ancho: Int = 0, alto: Int = 0, onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val toque = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
     // Las imágenes no se "ven" en el sentido de nuevo / a medias / visto.
-    val estado = if (esImagen(nombre)) null else remember(uri, marca) {
-        Vistos.estado(ctx, uri, duracion.takeIf { it > 0 } ?: Miniaturas.duracion(ctx, claveMiniatura(uri, version)), modificado)
+    val imagen = esImagen(nombre)
+    val dur = if (imagen) 0L else remember(uri, marca, duracion) { duracion.takeIf { it > 0 } ?: Miniaturas.duracion(ctx, claveMiniatura(uri, version)) }
+    val estado = if (imagen) null else remember(uri, marca) { Vistos.estado(ctx, uri, dur, modificado) }
+    val detalle = listOfNotNull(
+        if (campos.tamano) legible(tamano) else null,
+        if (campos.duracion && !campos.miniatura && dur > 0) tiempo(dur) else null,
+        if (campos.fecha && modificado > 0) fechaCorta(modificado) else null,
+        if (campos.resolucion && ancho > 0 && alto > 0) "$ancho×$alto" else null,
+        if (campos.extension) nombre.substringAfterLast('.', "").uppercase().ifEmpty { null } else null,
+        if (!campos.miniatura && campos.subtitulos && subs.isNotEmpty()) "Sub " + subs.joinToString("·") else null,
+        if (campos.estado) estado?.let { Vistos.texto(it) } else null,
+    ).joinToString(" · ")
+    val colorNombre = if (campos.estado && estado?.avance == Avance.VISTO) TextoSec else Color.Unspecified
+    if (!campos.miniatura) {
+        // Sin miniatura: fila compacta con un ícono.
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).realce(seleccionado).then(toque).padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                Icon(if (imagen) Icons.Filled.Image else if (video) Icons.Filled.Movie else Icons.Filled.MusicNote, null, Modifier.size(28.dp), tint = if (seleccionado) Naranja else TextoSec)
+                if (seleccionado) Marca(Modifier.align(Alignment.TopEnd))
+            }
+            Column(Modifier.padding(start = 10.dp)) {
+                Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, color = colorNombre)
+                if (detalle.isNotEmpty()) Text(detalle, fontSize = 12.sp, color = TextoSec, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        return
     }
-    val detalleCompleto = listOfNotNull(detalle, estado?.let { Vistos.texto(it) }).joinToString(" · ")
+    val subsVisibles = if (campos.subtitulos) subs else emptyList()
+    val estadoPortada = if (campos.estado) estado else null
     if (cuadricula) {
         Column(Modifier.clip(RoundedCornerShape(10.dp)).realce(seleccionado).then(toque)) {
-            Portada(uri, video, Modifier.fillMaxWidth().aspectRatio(16f / 9), duracion, marca, subs, version, seleccionado, estado)
+            Portada(uri, video, Modifier.fillMaxWidth().aspectRatio(16f / 9), duracion, marca, subsVisibles, version, seleccionado, estadoPortada, campos.duracion)
             Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
-            Text(detalleCompleto, fontSize = 12.sp, color = TextoSec, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detalle.isNotEmpty()) Text(detalle, fontSize = 12.sp, color = TextoSec, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     } else {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).realce(seleccionado).then(toque).padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Portada(uri, video, Modifier.width(132.dp).aspectRatio(16f / 9), duracion, marca, subs, version, seleccionado, estado)
+            Portada(uri, video, Modifier.width(132.dp).aspectRatio(16f / 9), duracion, marca, subsVisibles, version, seleccionado, estadoPortada, campos.duracion)
             Column(Modifier.padding(start = 14.dp)) {
-                Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, color = if (estado?.avance == Avance.VISTO) TextoSec else Color.Unspecified)
-                Text(detalleCompleto, fontSize = 13.sp, color = TextoSec)
+                Text(nombre, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, color = colorNombre)
+                if (detalle.isNotEmpty()) Text(detalle, fontSize = 13.sp, color = TextoSec)
             }
         }
     }
@@ -792,7 +854,7 @@ private fun Marca(modifier: Modifier) = Box(modifier.padding(5.dp).size(22.dp).b
 @Composable
 private fun Portada(
     uri: Uri, video: Boolean, modifier: Modifier, duracionConocida: Long, marca: Int, subs: List<String> = emptyList(), version: String = "",
-    marcado: Boolean = false, estado: EstadoVisto? = null,
+    marcado: Boolean = false, estado: EstadoVisto? = null, verDuracion: Boolean = true,
 ) {
     val ctx = LocalContext.current
     val clave = claveMiniatura(uri, version)
@@ -812,7 +874,7 @@ private fun Portada(
             subs.joinToString("·"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.Black,
             modifier = Modifier.align(Alignment.TopStart).padding(5.dp).background(Naranja, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
         )
-        if (duracion > 0) Text(
+        if (verDuracion && duracion > 0) Text(
             tiempo(duracion), fontSize = 11.sp, color = Color.White,
             modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).background(Color(0xB0000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
         )

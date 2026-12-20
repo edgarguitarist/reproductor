@@ -12,7 +12,7 @@ import android.provider.Settings
 import java.io.File
 
 /** Un archivo de audio o video del teléfono, tal como lo indexa MediaStore. */
-data class Medio(val ruta: String, val nombre: String, val tamano: Long, val duracion: Long, val video: Boolean, val modificado: Long) {
+data class Medio(val ruta: String, val nombre: String, val tamano: Long, val duracion: Long, val video: Boolean, val modificado: Long, val ancho: Int = 0, val alto: Int = 0) {
     val imagen get() = esImagen(nombre)
     val uri: Uri get() = Uri.fromFile(File(ruta))
 }
@@ -42,7 +42,7 @@ object Local {
         val col = arrayOf(
             MediaStore.Files.FileColumns.DATA, MediaStore.Files.FileColumns.DISPLAY_NAME,
             MediaStore.Files.FileColumns.SIZE, MediaStore.Files.FileColumns.MEDIA_TYPE, "duration",
-            MediaStore.Files.FileColumns.DATE_MODIFIED,
+            MediaStore.Files.FileColumns.DATE_MODIFIED, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT,
         )
         val sel = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO}, " +
             "${MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO}, ${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE})"
@@ -52,7 +52,7 @@ object Local {
                 val ruta = c.getString(0) ?: continue
                 medios += Medio(
                     ruta, c.getString(1) ?: ruta.substringAfterLast('/'), c.getLong(2), c.getLong(4),
-                    c.getInt(3) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO, c.getLong(5) * 1000,
+                    c.getInt(3) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO, c.getLong(5) * 1000, c.getInt(6), c.getInt(7),
                 )
             }
         }
