@@ -62,6 +62,7 @@ dependencies {
     // 1.5.x es la última que compila con compileSdk 35 (el único SDK instalado).
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
+    implementation("androidx.work:work-runtime-ktx:2.10.0") // copias en segundo plano
     implementation("com.hierynomus:smbj:0.13.0") // SMB2/3: carpetas compartidas de Windows y NAS
     implementation("com.rapid7.client:dcerpc:0.12.13") // lista las carpetas compartidas de un equipo (NetShareEnum)
 
