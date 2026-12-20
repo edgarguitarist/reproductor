@@ -10,8 +10,8 @@ Qué hace y cómo está armada: `README.md`.
 
 ## Publicar una versión
 
-El código va a `edgarguitarist/reproductor` (privado); el APK, a `edgarguitarist/reproductor-releases` (público),
-que es de donde lee el actualizador de la app. `gh` con la cuenta `edgarguitarist`.
+Todo va a `edgarguitarist/reproductor` (público): el código y los releases, de donde lee el actualizador de la app.
+`gh` con la cuenta `edgarguitarist`. (`reproductor-releases` está archivado: solo sirvió de puente para la 0.1.0.)
 
 1. Subir `versionCode` y `versionName` en `app/build.gradle.kts`.
 2. `./gradlew testDebugUnitTest assembleRelease` y comprobar que la firma es la de Lince
@@ -19,5 +19,5 @@ que es de donde lee el actualizador de la app. `gh` con la cuenta `edgarguitaris
 3. Probar el APK de release en el emulador (ver arriba).
 4. Commit en `master` con el formato `Reproductor X.Y.Z: qué cambió` y `git push`.
 5. `cp app/build/outputs/apk/release/app-release.apk dist/Reproductor-X.Y.Z.apk` y
-   `gh release create vX.Y.Z dist/Reproductor-X.Y.Z.apk -R edgarguitarist/reproductor-releases --title "Reproductor X.Y.Z" --notes "qué cambió"`.
+   `gh release create vX.Y.Z dist/Reproductor-X.Y.Z.apk --title "Reproductor X.Y.Z" --notes "qué cambió"`.
    El actualizador toma el primer `.apk` del release más reciente.

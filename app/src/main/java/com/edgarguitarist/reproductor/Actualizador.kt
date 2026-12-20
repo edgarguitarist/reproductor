@@ -43,8 +43,7 @@ import java.net.URL
 
 /** Avisa de las versiones nuevas publicadas en GitHub y baja el APK (el mismo esquema que Lince y Clima). */
 object Actualizador {
-    // El código está en un repo privado; los APK se publican en este repo público para que la app los lea sin token.
-    private const val API = "https://api.github.com/repos/edgarguitarist/reproductor-releases/releases/latest"
+    private const val API = "https://api.github.com/repos/edgarguitarist/reproductor/releases/latest"
     private const val TAG = "ReproductorActualizador"
 
     data class Nueva(val version: String, val notas: String, val url: String, val tam: Long)

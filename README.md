@@ -18,9 +18,8 @@ Reproductor de audio y video para Android, al estilo MX Player, con lo que a MX 
 
 ## Descargar
 
-El código es privado; los APK están en el repo público
-[reproductor-releases](https://github.com/edgarguitarist/reproductor-releases/releases/latest), que es donde mira
-el actualizador de la app (un repo privado no se puede leer desde el teléfono sin meter un token en el APK).
+El APK está en los [releases](https://github.com/edgarguitarist/reproductor/releases/latest) de este repo, que es
+también donde mira el actualizador de la app.
 
 ## Cómo está armado
 
@@ -31,7 +30,7 @@ el actualizador de la app (un repo privado no se puede leer desde el teléfono s
 | `Subtitulos.kt` | Lógica pura: qué `.srt` acompañan a un video, idioma de la etiqueta, conversión a UTF-8. Con pruebas. |
 | `PlayerActivity.kt` | ExoPlayer + `PlayerView` a pantalla completa. |
 | `MainActivity.kt` | Inicio y navegador de carpetas (Compose). |
-| `Actualizador.kt` | Busca el último release en `reproductor-releases`, baja el APK, revisa la firma y abre el instalador. |
+| `Actualizador.kt` | Busca el último release de este repo, baja el APK, revisa la firma y abre el instalador. |
 
 Decisiones que no se ven en el código a simple vista:
 
