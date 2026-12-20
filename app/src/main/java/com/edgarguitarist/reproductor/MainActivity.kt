@@ -240,9 +240,12 @@ private fun PantallaLocal(carpeta: CarpetaLocal?, cuadricula: Boolean, marca: In
         Rejilla(cuadricula) {
             if (historial.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { SeguirViendo(historial, marca) }
             if (lista.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("No hay videos ni audios en el teléfono.", color = TextoSec, modifier = Modifier.padding(16.dp)) }
+            val repetidos = lista.groupBy { it.nombre.lowercase() }.filterValues { it.size > 1 }.keys
             items(lista, key = { it.ruta }) { c ->
                 val n = c.medios.count(Medio::video)
-                val detalle = (if (n > 0) "$n video${if (n == 1) "" else "s"}" else "${c.medios.size} audio${if (c.medios.size == 1) "" else "s"}") + " · " + legible(c.tamano)
+                // Dos "Camera" (DCIM y otra app): se dice de qué carpeta cuelga cada una.
+                val padre = if (c.nombre.lowercase() in repetidos) c.ruta.substringBeforeLast('/').substringAfterLast('/') + " · " else ""
+                val detalle = padre + (if (n > 0) "$n video${if (n == 1) "" else "s"}" else "${c.medios.size} audio${if (c.medios.size == 1) "" else "s"}") + " · " + legible(c.tamano)
                 FilaCarpeta(c.nombre, detalle, cuadricula) { onCarpeta(c) }
             }
         }
