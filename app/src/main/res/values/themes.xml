@@ -5,6 +5,10 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
-    <!-- Solo para el botón y el diálogo de Cast (MediaRouteButton exige AppCompat). -->
-    <style name="Tema.Cast" parent="Theme.AppCompat.NoActionBar" />
+    <!-- El reproductor: el diÃ¡logo de Cast toma el tema de la actividad y se cae si no es AppCompat. -->
+    <style name="Tema.Video" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/fondo</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>

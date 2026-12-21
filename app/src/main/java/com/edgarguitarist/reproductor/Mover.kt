@@ -68,7 +68,7 @@ object Mover {
     internal fun migrar(ctx: Context, viejo: Uri, nuevo: Uri, carpeta: Boolean = false) {
         val v = viejo.toString()
         val n = nuevo.toString()
-        for (nombre in listOf("posiciones", "duraciones")) {
+        for (nombre in listOf("posiciones", "duraciones", "visitas")) {
             val p = ctx.getSharedPreferences(nombre, Context.MODE_PRIVATE)
             val ed = p.edit()
             for ((k, valor) in p.all) if (esDe(k, v, carpeta) && valor is Long) ed.remove(k).putLong(n + k.substring(v.length), valor)
@@ -85,7 +85,7 @@ object Mover {
     /** Borra posición, duración e historial de lo eliminado. */
     internal fun limpiarRastro(ctx: Context, uri: Uri, carpeta: Boolean) {
         val v = uri.toString()
-        for (nombre in listOf("posiciones", "duraciones")) {
+        for (nombre in listOf("posiciones", "duraciones", "visitas")) {
             val p = ctx.getSharedPreferences(nombre, Context.MODE_PRIVATE)
             val ed = p.edit()
             for (k in p.all.keys) if (esDe(k, v, carpeta)) ed.remove(k)

@@ -6,6 +6,8 @@ Qué hace y cómo está armada: `README.md`.
 - Compilar: `JAVA_HOME="/c/Program Files/Java/jdk-22" ./gradlew testDebugUnitTest assembleRelease`.
 - Probar siempre el APK de **release** en el emulador (AVD `afinador`, sin ventana) contra un Samba en Docker
   (`dockurr/samba`, puerto 4445 → `10.0.2.2:4445`): R8 puede romper smbj y las pruebas unitarias no lo ven.
+- El botón de cast no aparece en `afinador` (no trae servicios de Google): para tocar ese código hace falta un AVD con
+  la imagen `google_apis`, y para ver video de verdad, el celular y una tele en el mismo Wi-Fi.
 - Para los saltos usar los botones ±5/+15 del reproductor: tocar la barra de progreso por adb no es fiable.
 
 ## Todo cambio terminado se publica (IMPORTANTE)

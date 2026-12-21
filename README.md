@@ -24,6 +24,7 @@ Reproductor de audio y video para Android, al estilo MX Player, con lo que a MX 
   confirmación y sus subtítulos), renombrar, compartir y marcar visto / no visto. Nunca sobrescribe.
 - **Nuevo, a medias y visto**: insignia NUEVO en lo no abierto de los últimos 7 días, «23:10 de 1:42:00» con barra en
   lo empezado y ✓ VISTO en lo terminado; las carpetas resumen «3 nuevos · 2 a medias».
+- **Carpetas favoritas** en Red: las carpetas donde más archivos se han abierto; mantener pulsada una la quita.
 - **Panel Vista**: modos Carpetas / Todos los archivos / Carpetas › Subcarpetas, lista o cuadrícula, ordenar por título,
   fecha, tamaño, duración, tiempo reproducido, estado, tipo, ruta o resolución, y qué campos mostrar.
 - **Cast a Chromecast / Google TV**: el teléfono sirve el archivo (también desde SMB) y los subtítulos en WebVTT;

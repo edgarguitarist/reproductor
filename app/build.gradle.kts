@@ -12,8 +12,8 @@ android {
         applicationId = "com.edgarguitarist.reproductor"
         minSdk = 28
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.6.0"
+        versionCode = 10
+        versionName = "0.6.1"
     }
 
     // Misma llave de release que Lince y Clima si está configurada; si no, la debug.
@@ -64,7 +64,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-cast:1.5.1") // CastPlayer: enviar a Chromecast / Google TV
     implementation("androidx.mediarouter:mediarouter:1.7.0") // MediaRouteButton
-    implementation("androidx.appcompat:appcompat:1.7.0") // el di�logo de Cast exige un tema AppCompat
+    implementation("androidx.appcompat:appcompat:1.7.0") // el diálogo de Cast exige un tema AppCompat
     implementation("androidx.work:work-runtime-ktx:2.10.0") // copias en segundo plano
     implementation("com.hierynomus:smbj:0.13.0") // SMB2/3: carpetas compartidas de Windows y NAS
     implementation("com.rapid7.client:dcerpc:0.12.13") // lista las carpetas compartidas de un equipo (NetShareEnum)

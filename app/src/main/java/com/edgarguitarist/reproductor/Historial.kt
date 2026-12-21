@@ -18,6 +18,7 @@ object Historial {
     }
 
     fun anotar(ctx: Context, uri: Uri) {
+        Visitas.sumar(ctx, uri.toString())
         val nombre = Uri.decode(uri.lastPathSegment ?: uri.toString()).substringAfterLast('/')
         val lista = listOf(Visto(uri, nombre)) + leer(ctx).filter { it.uri != uri }
         prefs(ctx).edit().putString("lista", JSONArray(lista.take(MAX).map {

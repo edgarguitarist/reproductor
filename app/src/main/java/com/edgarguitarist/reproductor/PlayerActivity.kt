@@ -30,7 +30,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.annotation.OptIn
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -50,19 +50,20 @@ import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import androidx.media3.cast.CastPlayer
+import com.google.android.gms.cast.MediaError
+import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import androidx.media3.cast.SessionAvailabilityListener
 import androidx.mediarouter.app.MediaRouteButton
 import com.google.android.gms.cast.framework.CastButtonFactory
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
-import android.view.ContextThemeWrapper
 import android.view.ViewGroup.MarginLayoutParams
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
-class PlayerActivity : ComponentActivity() {
+class PlayerActivity : FragmentActivity() { // el diálogo de Cast es un fragmento y lo exige
     private lateinit var vista: PlayerView
     private lateinit var player: ExoPlayer
     private var actual: Uri? = null
@@ -89,6 +90,17 @@ class PlayerActivity : ComponentActivity() {
     private var enCast = false
     private var audioCelular = false
     private var ignorarSalto = false
+    /** A la tele va solo un tramo de la lista: en qué índice empieza. */
+    private var desdeCast = 0
+    private var clienteCast: RemoteMediaClient? = null
+    // CastPlayer nunca informa errores (getPlayerError es siempre null): se escuchan del cliente de Cast.
+    private val erroresCast = object : RemoteMediaClient.Callback() {
+        override fun onMediaError(e: MediaError) {
+            android.util.Log.w("Reproductor", "Error de la tele: ${e.toJson()}")
+            Toast.makeText(this@PlayerActivity, "La tele no pudo reproducir este archivo (${e.reason ?: e.type ?: "error"} ${e.detailedErrorCode ?: ""})", Toast.LENGTH_LONG).show()
+            castContext?.sessionManager?.endCurrentSession(true)
+        }
+    }
     private var ultIdx = 0
     private var ultPos = 0L
     private var ultJugando = true
@@ -177,12 +189,6 @@ class PlayerActivity : ComponentActivity() {
                 if (estado == Player.STATE_ENDED) Vistos.registrar(this@PlayerActivity, u, p.currentPosition, p.duration.takeIf { it != C.TIME_UNSET } ?: 0, true)
             }
             override fun onPlayerError(error: PlaybackException) {
-                if (p === cast) {
-                    // El receptor por defecto no traga todo (p. ej. MKV con AC3/DTS según el modelo): no se transcodifica.
-                    Toast.makeText(this@PlayerActivity, "La tele no puede reproducir este formato", Toast.LENGTH_LONG).show()
-                    castContext?.sessionManager?.endCurrentSession(true)
-                    return
-                }
                 if (p !== activo) return
                 val causa = generateSequence(error as Throwable) { it.cause }.last().message
                 Toast.makeText(this@PlayerActivity, "No se pudo reproducir: ${causa ?: error.errorCodeName}", Toast.LENGTH_LONG).show()
@@ -450,18 +456,17 @@ class PlayerActivity : ComponentActivity() {
         // Sin Google Play Services (o sin Cast) la app sigue igual, solo sin el botón.
         runCatching {
             val cc = CastContext.getSharedInstance(this)
-            val cp = CastPlayer(cc)
+            val cp = CastPlayer(cc, ConversorCast())
             cp.addListener(escucha(cp))
             cp.setSessionAvailabilityListener(object : SessionAvailabilityListener {
                 override fun onCastSessionAvailable() { if (lista.isNotEmpty()) iniciarCast(player.currentMediaItemIndex, player.currentPosition) }
                 override fun onCastSessionUnavailable() { salirCast() }
             })
             castContext = cc; cast = cp
-        }
+        }.onFailure { android.util.Log.w("Reproductor", "Cast no disponible", it) }
     }
 
-    /** MediaRouteButton exige un tema AppCompat y la app usa Material: se le da su propio contexto. */
-    private fun botonCast() = MediaRouteButton(ContextThemeWrapper(this, R.style.Tema_Cast)).also {
+    private fun botonCast() = MediaRouteButton(this).also {
         CastButtonFactory.setUpMediaRouteButton(this, it)
     }
 
@@ -516,7 +521,10 @@ class PlayerActivity : ComponentActivity() {
         ServidorLocal.limpiar()
         val app = applicationContext
         val preferidos = idiomasPreferidos(this)
-        val items = lista.zip(subsLista) { u, subs ->
+        // shortcut: un mensaje de Cast admite 64 KB, así que va un tramo de 20; si se quiere más, agregar al acercarse al final.
+        desdeCast = maxOf(0, idx - 3)
+        val hasta = minOf(lista.size, desdeCast + 20)
+        val items = lista.subList(desdeCast, hasta).zip(subsLista.subList(desdeCast, hasta)) { u, subs ->
             val remoto = u.scheme == "http" || u.scheme == "https"
             val servido = if (remoto) null else servidoDe(app, u)
             val url = if (servido == null) u.toString() else ServidorLocal.registrar(u.lastPathSegment.orEmpty().substringAfterLast('.', "mp4"), servido)
@@ -533,7 +541,9 @@ class PlayerActivity : ComponentActivity() {
         player.pause()
         enCast = true
         ultIdx = idx; ultPos = pos; ultJugando = true
-        c.setMediaItems(items, idx, pos)
+        clienteCast = sesionCast()?.remoteMediaClient?.also { it.registerCallback(erroresCast) }
+        runCatching { startForegroundService(Intent(this, ServicioCast::class.java).putExtra("tele", sesionCast()?.castDevice?.friendlyName)) }
+        c.setMediaItems(items, idx - desdeCast, pos)
         c.playWhenReady = true
         c.prepare()
         vista.player = c
@@ -547,6 +557,7 @@ class PlayerActivity : ComponentActivity() {
         apagarAudioCelular()
         handler.removeCallbacks(tic)
         enCast = false
+        soltarCast()
         vista.player = player
         actualizarPanel()
         ServidorLocal.detener()
@@ -559,11 +570,16 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun soltarCast() {
+        clienteCast?.unregisterCallback(erroresCast); clienteCast = null
+        stopService(Intent(this, ServicioCast::class.java))
+    }
+
     private fun tick() {
         val c = cast ?: return
         if (!enCast) return
         if (c.playbackState != Player.STATE_IDLE) {
-            ultIdx = c.currentMediaItemIndex; ultPos = c.currentPosition; ultJugando = c.playWhenReady
+            ultIdx = desdeCast + c.currentMediaItemIndex; ultPos = c.currentPosition; ultJugando = c.playWhenReady
         }
         if (audioCelular) sincronizarAudio(c)
     }
@@ -572,7 +588,8 @@ class PlayerActivity : ComponentActivity() {
     private fun sincronizarAudio(c: CastPlayer) {
         val quiere = c.playbackState == Player.STATE_READY && c.playWhenReady
         val objetivo = (c.currentPosition - retrasoMs).coerceAtLeast(0)
-        if (player.currentMediaItemIndex != c.currentMediaItemIndex) player.seekTo(c.currentMediaItemIndex, objetivo)
+        val idx = desdeCast + c.currentMediaItemIndex
+        if (player.currentMediaItemIndex != idx) player.seekTo(idx, objetivo)
         else if (abs(player.currentPosition - objetivo) > 120) player.seekTo(objetivo)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         if (player.playWhenReady != quiere) player.playWhenReady = quiere
@@ -621,6 +638,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacks(tic)
+        soltarCast()
         cast?.let { it.setSessionAvailabilityListener(null); if (enCast) it.stop(); it.release() }
         ServidorLocal.detener()
         player.release()

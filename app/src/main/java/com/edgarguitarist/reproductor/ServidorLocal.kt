@@ -2,6 +2,7 @@ package com.edgarguitarist.reproductor
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import com.hierynomus.smbj.share.File as SmbFile
 import java.io.BufferedInputStream
@@ -134,7 +135,12 @@ object ServidorLocal {
     fun iniciar(ctx: Context): String? {
         if (socket != null) return base
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
-        val ip = cm.activeNetwork?.let(cm::getLinkProperties)?.linkAddresses?.map { it.address }
+        // La red Wi-Fi y no "la activa": con una VPN o si Android prefiere los datos, la activa tiene una IP que la tele no ve.
+        @Suppress("DEPRECATION")
+        val red = cm.allNetworks.firstOrNull { n ->
+            cm.getNetworkCapabilities(n)?.let { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) } == true
+        } ?: cm.activeNetwork
+        val ip = red?.let(cm::getLinkProperties)?.linkAddresses?.map { it.address }
             ?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress } ?: return null
         val s = ServerSocket(0, 50, ip)
         socket = s
@@ -187,7 +193,8 @@ object ServidorLocal {
                 }
                 if (!responder(out, p[0], p[1].substringBefore('?'), cab) || cab["connection"].equals("close", true)) break
             }
-        } catch (_: IOException) {
+        } catch (e: Exception) { // también las de smbj, que no son IOException: sin esto un corte de la PC cierra la app
+            android.util.Log.w("Reproductor", "Se cortó el envío a la tele", e)
         } finally { try { c.close() } catch (_: IOException) {} }
     }
 

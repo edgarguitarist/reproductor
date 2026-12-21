@@ -112,10 +112,13 @@ private fun nombreDe(uri: Uri) = Uri.decode(uri.lastPathSegment ?: "").substring
 
 /** Abre lo elegido con lo que corresponde (imágenes al visor, audio y video al reproductor) con la lista de su mismo tipo. */
 private fun abrir(ctx: Context, elegido: Uri, carpeta: List<Uri>) {
-    if (esImagen(nombreDe(elegido))) ctx.startActivity(
-        Intent(ctx, VisorActivity::class.java).setData(elegido)
-            .putStringArrayListExtra("lista", ArrayList(carpeta.filter { esImagen(nombreDe(it)) }.map(Uri::toString)))
-    )
+    if (esImagen(nombreDe(elegido))) {
+        Visitas.sumar(ctx, elegido.toString())
+        ctx.startActivity(
+            Intent(ctx, VisorActivity::class.java).setData(elegido)
+                .putStringArrayListExtra("lista", ArrayList(carpeta.filter { esImagen(nombreDe(it)) }.map(Uri::toString)))
+        )
+    }
     else {
         // Lo que sigue es del mismo tipo: tras un video, otro video; tras un audio, otro audio.
         val video = esVideo(nombreDe(elegido))
@@ -299,7 +302,7 @@ private fun Inicio() {
                 Pestana.LOCAL -> PantallaLocal(carpeta, vista, rutaArbol, marca, sel, onCarpeta = { carpeta = it }, onArbol = { rutaArbol = it })
                 Pestana.RED -> {
                     val u = red
-                    if (u == null) Equipos(servidores, onAbrir = { red = UbicacionRed(it, it.share, "") }, onEditar = { editando = it }, onNuevo = { nuevo = true })
+                    if (u == null) Equipos(servidores, marca, onAbrir = { red = UbicacionRed(it, it.share, "") }, onCarpeta = { red = it }, onEditar = { editando = it }, onNuevo = { nuevo = true })
                     else Navegador(u, vista, marca, sel) { red = it }
                 }
             }
@@ -594,7 +597,18 @@ private fun SeguirViendo(historial: List<Visto>, marca: Int) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Equipos(servidores: List<Servidor>, onAbrir: (Servidor) -> Unit, onEditar: (Servidor) -> Unit, onNuevo: () -> Unit) {
+private fun Equipos(servidores: List<Servidor>, marca: Int, onAbrir: (Servidor) -> Unit, onCarpeta: (UbicacionRed) -> Unit, onEditar: (Servidor) -> Unit, onNuevo: () -> Unit) {
+    val ctx = LocalContext.current
+    var cambio by remember { mutableIntStateOf(0) }
+    // Solo las de equipos que siguen guardados: sin sus credenciales no se pueden abrir.
+    val favoritas = remember(servidores, marca, cambio) {
+        Visitas.leer(ctx).mapNotNull { c ->
+            val uri = Uri.parse(c)
+            val share = uri.pathSegments.firstOrNull() ?: return@mapNotNull null
+            servidores.find { it.host == uri.authority && (it.share.isEmpty() || it.share == share) }
+                ?.let { c to UbicacionRed(it, share, uri.pathSegments.drop(1).joinToString("/")) }
+        }.take(10)
+    }
     LazyVerticalGrid(GridCells.Adaptive(112.dp), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         items(servidores) { s ->
             Equipo(Icons.Filled.Computer, Tarjeta, Naranja, s.share.ifEmpty { s.host }, if (s.share.isEmpty()) null else s.host,
@@ -603,6 +617,15 @@ private fun Equipos(servidores: List<Servidor>, onAbrir: (Servidor) -> Unit, onE
         item { Equipo(Icons.Filled.Add, Naranja, Color.Black, "Agregar", null, Modifier.combinedClickable(onClick = onNuevo)) }
         if (servidores.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
             Text("Agrega tu PC o NAS con su IP (por ejemplo 192.168.100.149) y tu usuario de Windows. Mantén pulsado un equipo para editarlo.", color = TextoSec)
+        }
+        if (favoritas.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+            Column {
+                Text("Carpetas favoritas", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+                for ((clave, u) in favoritas) FilaCarpeta(
+                    u.ruta.substringAfterLast('/').ifEmpty { u.share }, u.titulo.substringBeforeLast('\\'), false,
+                    onLongClick = { Visitas.quitar(ctx, clave); cambio++; Toast.makeText(ctx, "Quitada de favoritas", Toast.LENGTH_SHORT).show() },
+                ) { onCarpeta(u) }
+            }
         }
     }
 }
